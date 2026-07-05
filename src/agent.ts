@@ -50,7 +50,7 @@ import type {
 import { observationFromEvent } from './observability/events.js'
 import { estimateMessagesTokens, shouldCompact, summaryCompactor, validateCompactConfig } from './compaction.js'
 import type { CompactConfig, Compactor } from './compaction.js'
-import { resolveActiveSkills, skillPromptSection } from './skills.js'
+import { cloneSkill, resolveActiveSkills, skillPromptSection } from './skills.js'
 import type { Skill } from './skills.js'
 import { createSessionSnapshot, validateSessionSnapshot } from './session.js'
 import type { SessionSnapshot } from './session.js'
@@ -443,6 +443,25 @@ export class Agent {
   /** Reports whether the agent can activate a named skill. */
   hasSkill(name: string): boolean {
     return this.#skills.has(name.trim())
+  }
+
+  /** Returns copies of the persistently activated skills, in registration order. */
+  activeSkills(): Skill[] {
+    const skills: Skill[] = []
+    for (const [name, skill] of this.#skills) {
+      if (this.#persistentSkills.has(name)) skills.push(cloneSkill(skill))
+    }
+    return skills
+  }
+
+  /** Reports whether a tool with the given name is registered. */
+  hasTool(name: string): boolean {
+    return this.#tools.has(name.trim())
+  }
+
+  /** Returns a deep copy of the MCP server metadata forwarded to models. */
+  mcpServers(): MCPServerMetadata[] {
+    return structuredClone(this.#mcpServers)
   }
 
   // ------------------------------------------------------------------- runs
@@ -1295,7 +1314,7 @@ export class Agent {
 
     const risk = toolRiskOf(tool)
     const safetyMetadata = toolSafetyMetadataOf(tool)
-    const schemaHash = toolSchemaHash(toolDescriptorOf(tool), risk)
+    const schemaHash = toolSchemaHash(toolDescriptorOf(tool))
     const toolFields = {
       toolName: call.name,
       toolRisk: risk,

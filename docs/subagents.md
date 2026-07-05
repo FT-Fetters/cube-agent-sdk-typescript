@@ -47,7 +47,7 @@ Beyond the explicit options, a fixed set of parent configuration is **always inh
 - compaction config and compactor (`compact`, `compactor`)
 - `requestIdGenerator`
 
-Always inheriting the observer and request-ID generator is what keeps an agent tree observable as one system: a child's runs emit their own full lifecycle events to the same observer, tagged with the child's `agentId`.
+Always inheriting the observer and request-ID generator is what keeps an agent tree observable as one system: a child's runs emit their own full lifecycle events to the same observer, tagged with the child's `agentId`. Inheritance is inspectable on the child: `child.hasTool(name)`, `child.hasSkill(name)`, `child.activeSkills()`, and `child.mcpServers()`.
 
 Never inherited:
 

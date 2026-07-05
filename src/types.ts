@@ -90,11 +90,21 @@ export interface ToolParametersSchema {
 
 export type SchemaType = 'string' | 'number' | 'integer' | 'boolean' | 'object' | 'array'
 
+/** Expected side-effect profile of a tool ('unspecified' when undeclared). */
+export type ToolRisk = 'read' | 'write' | 'destructive' | 'unspecified'
+
 /** Description of a tool as sent to the model. */
 export interface ToolDescriptor {
   name: string
   description: string
   parameters?: ToolParametersSchema
+  /**
+   * Effective risk class, always populated by the SDK ('unspecified' when the
+   * tool declares none). Visible to custom Model implementations via
+   * `ModelRequest.tools`; built-in provider adapters never serialize it to
+   * the provider wire.
+   */
+  risk?: ToolRisk
 }
 
 /** MCP server metadata forwarded to models that handle MCP themselves. */

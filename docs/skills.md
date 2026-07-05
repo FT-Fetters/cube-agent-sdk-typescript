@@ -43,9 +43,10 @@ Each activated skill emits a `skill_activated` lifecycle event (carrying `skillN
 agent.activateSkill('review')   // active for every future run
 agent.deactivateSkill('review') // stop
 agent.hasSkill('review')        // true if registered (not necessarily active)
+agent.activeSkills()            // copies of the persistently activated skills
 ```
 
-`activateSkill` throws `AgentError('config', 'config')` for an unknown name. Persistent activations survive `reset()` and are copied by `fork()`; they are **not** copied to subagents.
+`activateSkill` throws `AgentError('config', 'config')` for an unknown name. Persistent activations survive `reset()` and are copied by `fork()`; they are **not** copied to subagents. `activeSkills()` returns defensive copies in registration order and reflects only persistent activations — run-scoped, inline-marker, and trigger-phrase activations never appear in it.
 
 ### Per-run activation
 

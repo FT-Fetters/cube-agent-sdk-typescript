@@ -162,7 +162,7 @@ The same sanitization applies across the MCP layer: error messages and `provider
 
 ## Model-handled MCP: `mcpServers` on `Agent`
 
-Some model adapters manage MCP connections provider-side. For those, do not bridge tools — hand the agent metadata instead, and it is forwarded on every `ModelRequest` as `request.mcpServers`:
+Some model adapters manage MCP connections provider-side. For those, do not bridge tools — hand the agent metadata instead, and it is forwarded on every `ModelRequest` as `request.mcpServers` (readable back via `agent.mcpServers()`, which returns a deep copy):
 
 ```ts
 import { Agent } from '@cubence/cube-agent-sdk'

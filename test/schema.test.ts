@@ -468,7 +468,8 @@ function mirrorToolSchemaHash(descriptor: ToolDescriptor): string {
   hasher.str('cube-agent-sdk-tool-schema-hash-v1')
   hasher.str(descriptor.name)
   hasher.str(descriptor.description)
-  hasher.str('') // risk slot: TS descriptors carry no risk (matches Go zero-value Risk)
+  // Go's zero-value Risk is the empty string; TS spells it 'unspecified'.
+  hasher.str(descriptor.risk === undefined || descriptor.risk === 'unspecified' ? '' : descriptor.risk)
   mirrorWriteSchema(hasher, descriptor.parameters)
   return hasher.digest()
 }
@@ -589,8 +590,22 @@ describe('toolSchemaHash', () => {
     expect(toolSchemaHash(keyOrderA)).toBe(toolSchemaHash(keyOrderB))
   })
 
+  it('hashes the descriptor risk field, with the second argument as an override', () => {
+    const base = toolSchemaHash(richDescriptor)
+    const viaField = toolSchemaHash({ ...richDescriptor, risk: 'write' })
+    expect(viaField).not.toBe(base)
+    // Descriptor field and legacy second argument produce identical bytes.
+    expect(viaField).toBe(toolSchemaHash(richDescriptor, 'write'))
+    // 'unspecified' maps to Go's empty-string zero value, same as absent.
+    expect(toolSchemaHash({ ...richDescriptor, risk: 'unspecified' })).toBe(base)
+    // An explicit second argument wins over the descriptor field.
+    expect(toolSchemaHash({ ...richDescriptor, risk: 'read' }, 'write')).toBe(viaField)
+  })
+
   it('matches the Go SDK byte layout (independent mirror encoder over node:crypto)', () => {
     expect(toolSchemaHash(richDescriptor)).toBe(mirrorToolSchemaHash(richDescriptor))
+    const risky: ToolDescriptor = { ...structuredClone(richDescriptor), risk: 'destructive' }
+    expect(toolSchemaHash(risky)).toBe(mirrorToolSchemaHash(risky))
 
     const minimal: ToolDescriptor = {
       name: 'echo',

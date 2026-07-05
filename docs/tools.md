@@ -34,14 +34,14 @@ const agent = new Agent({ model, tools: [payInvoice] })
 Everything you need to know about the contract:
 
 - **`name` is required** and trimmed; registering a tool with an empty name throws `AgentError('config', 'config')` at construction. Tools live in a per-agent map keyed by trimmed name, so a later tool with the same name silently replaces an earlier one.
-- **The model sees only `name`, `description`, and `parameters`** (see `toolDescriptorOf`). `risk`, `safety`, scopes, and business reasons are SDK/approval/telemetry concerns and are never sent to the provider — if the model must know a constraint, say so in `description`.
+- **The model sees `name`, `description`, `parameters`, and the effective `risk`** (see `toolDescriptorOf`; risk resolves as `safety.risk`, then `tool.risk`, then `'unspecified'` — Go's precedence). The `risk` field is visible to custom `Model` implementations on `ModelRequest.tools` for risk-aware decisions, but the built-in provider adapters never serialize it to the wire. `safety` limits, scopes, and business reasons remain SDK/approval/telemetry concerns and are never sent anywhere — if the model must know a constraint, say so in `description`.
 - **`execute` may be sync or async** and may return either a plain `string` (becomes `ToolResult.content`) or a full `ToolResult`. Missing or empty `callId`/`name` on a returned `ToolResult` are filled from the call; missing `content` becomes `''`; `metadata` is preserved.
 - **The second parameter is a `ToolExecutionContext`**: `{ call, signal, agentId, runId }`. `call` is the raw `ToolCall` (id, name, arguments). `signal` aborts on run cancellation *and* on tool timeout — long-running tools should honor it.
 - **`args` is a deep copy** of the model's arguments; mutating it does not affect history or telemetry.
 
 `TArgs` is a compile-time convenience only — `defineTool` performs an unchecked cast. The runtime guarantee comes from `parameters`: keep the schema and the type argument in sync, and remember that even schema-valid arguments are untrusted model output.
 
-Tools are registered at construction (`AgentOptions.tools`); subagents receive them via `spawnSubagent({ inheritTools, extraTools })`.
+Tools are registered at construction (`AgentOptions.tools`); `agent.hasTool(name)` reports whether a name is registered. Subagents receive tools via `spawnSubagent({ inheritTools, extraTools })`.
 
 ## The parameters schema
 
@@ -161,7 +161,7 @@ Merge semantics are field-level: the wrapped tool's existing `safety` is kept, a
 
 ## Risk labels
 
-`ToolRisk` is `'read' | 'write' | 'destructive' | 'unspecified'`. A tool's *effective* risk (see `toolRiskOf`) resolves as: explicit `tool.risk`, else `tool.safety.risk`, else `'unspecified'`.
+`ToolRisk` is `'read' | 'write' | 'destructive' | 'unspecified'`. A tool's *effective* risk (see `toolRiskOf`) resolves as: `tool.safety.risk`, else the explicit `tool.risk`, else `'unspecified'` — the same precedence as the Go SDK.
 
 Risk drives two things:
 

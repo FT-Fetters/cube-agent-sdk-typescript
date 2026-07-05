@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { Agent } from '../src/agent.js'
 import { denyToolsApproval } from '../src/approval.js'
-import { capabilitiesOf } from '../src/capabilities.js'
+import { capabilitiesOf, capabilityMetadataOf } from '../src/capabilities.js'
 import type { ModelCapability } from '../src/capabilities.js'
 import { defineTool } from '../src/tools/tool.js'
 import type { Message, ModelRequest, StreamEvent } from '../src/types.js'
@@ -11,14 +11,19 @@ import {
   EvalRecorder,
   assertApprovalDenied,
   assertEventOrder,
+  assertFinalError,
   assertFinalMessage,
   assertObservation,
+  assertSessionEventOrder,
   assertToolCalled,
   createScriptedModel,
   createScriptedStreamModel,
+  replayRunTranscript,
+  replaySessionEvents,
   stableJson,
 } from '../src/evals.js'
 import type { RunTranscript } from '../src/evals.js'
+import type { SessionEvent } from '../src/session.js'
 
 function directRequest(content: string): ModelRequest {
   return { agentId: 'direct', systemPrompt: '', messages: [{ role: 'user', content }] }
@@ -176,6 +181,32 @@ describe('createScriptedStreamModel', () => {
   it('does not script generate calls', async () => {
     const model = createScriptedStreamModel([])
     await expect(model.generate(directRequest('x'))).rejects.toThrow(/generate/)
+  })
+
+  it('records deep-copied stream requests, including the exhausting one', async () => {
+    const model = createScriptedStreamModel([
+      { events: [{ type: 'done', message: { role: 'assistant', content: 'ok' } }] },
+    ])
+    const original = directRequest('mutate me')
+    for await (const event of model.stream(original)) void event
+    original.messages[0]!.content = 'changed'
+    expect(model.streamRequests).toHaveLength(1)
+    expect(model.streamRequests[0]?.messages[0]?.content).toBe('mutate me')
+
+    const consume = async (): Promise<void> => {
+      for await (const event of model.stream(directRequest('over'))) void event
+    }
+    await expect(consume()).rejects.toThrow('scripted stream model exhausted at request 2')
+    expect(model.streamRequests).toHaveLength(2)
+    expect(model.streamRequests[1]?.messages[0]?.content).toBe('over')
+  })
+
+  it('scripts generate calls through the generateSteps option', async () => {
+    const model = createScriptedStreamModel([], {
+      generateSteps: [{ response: { message: { content: 'scripted' } } }],
+    })
+    await expect(model.generate(directRequest('x'))).resolves.toMatchObject({ message: { content: 'scripted' } })
+    await expect(model.generate(directRequest('y'))).rejects.toThrow('scripted model exhausted at request 2')
   })
 })
 
@@ -368,18 +399,109 @@ describe('EvalRecorder', () => {
       usage: { inputTokens: 3, outputTokens: 2, totalTokens: 5 },
     })
     assertFinalMessage(transcript, 'hello')
+
+    // The same round is also recorded per-event as a stream exchange.
+    expect(transcript.streamExchanges).toHaveLength(1)
+    const exchange = transcript.streamExchanges![0]!
+    expect(exchange.request).toEqual({ systemPrompt: '', messageCount: 1, toolNames: [] })
+    expect(exchange.error).toBeUndefined()
+    expect(exchange.events).toEqual([
+      { type: 'delta', delta: 'hel' },
+      { type: 'delta', delta: 'lo' },
+      {
+        type: 'done',
+        messageContent: 'hello',
+        toolCallNames: [],
+        usage: { inputTokens: 3, outputTokens: 2, totalTokens: 5 },
+      },
+    ])
+    const serialized = JSON.stringify(transcript)
+    expect(serialized).not.toContain('"arguments"')
   })
 
-  it('preserves declared capabilities on wrapped models', async () => {
+  it('records mid-stream error events and thrown stream errors in the stream exchange', async () => {
+    const recorder = new EvalRecorder()
+    const failure = new Error('mid-stream boom')
+    const streaming = createScriptedStreamModel([
+      { events: [{ type: 'delta', delta: 'par' }, { type: 'error', error: failure }] },
+    ])
+    const wrapped = recorder.wrapModel(streaming)
+    const seen: string[] = []
+    for await (const event of wrapped.stream(directRequest('hi'))) seen.push(event.type)
+    expect(seen).toEqual(['delta', 'error'])
+    const transcript = recorder.transcript()
+    expect(transcript.streamExchanges).toHaveLength(1)
+    expect(transcript.streamExchanges![0]!.events).toEqual([
+      { type: 'delta', delta: 'par' },
+      { type: 'error', error: 'mid-stream boom' },
+    ])
+    // In-band error events do not set the exchange-level error.
+    expect(transcript.streamExchanges![0]!.error).toBeUndefined()
+
+    recorder.reset()
+    const thrower = recorder.wrapModel(createScriptedStreamModel([{ error: new Error('startup boom') }]))
+    const consume = async (): Promise<void> => {
+      for await (const event of thrower.stream(directRequest('hi'))) void event
+    }
+    await expect(consume()).rejects.toThrow('startup boom')
+    const second = recorder.transcript()
+    expect(second.streamExchanges).toHaveLength(1)
+    expect(second.streamExchanges![0]!.events).toEqual([])
+    expect(second.streamExchanges![0]!.error).toBe('startup boom')
+  })
+
+  it('records a partial stream exchange when the consumer abandons the stream', async () => {
+    const recorder = new EvalRecorder()
+    const streaming = createScriptedStreamModel([
+      {
+        events: [
+          { type: 'delta', delta: 'one' },
+          { type: 'delta', delta: 'two' },
+          { type: 'done', message: { role: 'assistant', content: 'onetwo' } },
+        ],
+      },
+    ])
+    const wrapped = recorder.wrapModel(streaming)
+    for await (const event of wrapped.stream(directRequest('hi'))) {
+      if (event.type === 'delta' && event.delta === 'one') break
+    }
+    const transcript = recorder.transcript()
+    expect(transcript.streamExchanges).toHaveLength(1)
+    expect(transcript.streamExchanges![0]!.events).toEqual([{ type: 'delta', delta: 'one' }])
+  })
+
+  it('records inputs in order and recordRun combines input, outcome, and transcript', () => {
+    const recorder = new EvalRecorder()
+    recorder.recordInput('first input')
+    const transcript = recorder.recordRun('second input', {
+      message: { role: 'assistant', content: 'done' },
+    })
+    expect(transcript.inputs).toEqual(['first input', 'second input'])
+    expect(transcript.outcome).toEqual({ finalMessageContent: 'done' })
+    recorder.reset()
+    const cleared = recorder.transcript()
+    expect(cleared.inputs).toBeUndefined()
+    expect(cleared.streamExchanges).toBeUndefined()
+  })
+
+  it('preserves declared capabilities and capability metadata on wrapped models', async () => {
     const recorder = new EvalRecorder()
     const scripted = createScriptedModel([{ response: { message: { content: 'ok' } } }])
     const declaring = {
       generate: scripted.generate.bind(scripted),
       capabilities: (): ModelCapability[] => ['tools', 'token_usage'],
+      capabilityMetadata: () => ({ provider: 'custom', model: 'm-1' }),
     }
     const wrapped = recorder.wrapModel(declaring)
     expect(capabilitiesOf(wrapped)).toEqual(new Set(['tools', 'token_usage']))
+    expect(capabilityMetadataOf(wrapped)).toEqual({ provider: 'custom', model: 'm-1' })
     await expect(wrapped.generate(directRequest('x'))).resolves.toMatchObject({ message: { content: 'ok' } })
+
+    const metadataless = {
+      generate: scripted.generate.bind(scripted),
+      capabilities: (): ModelCapability[] => ['tools'],
+    }
+    expect(capabilityMetadataOf(recorder.wrapModel(metadataless))).toBeUndefined()
   })
 
   it('reset clears recorded state', async () => {
@@ -396,6 +518,163 @@ describe('EvalRecorder', () => {
     const first = await runToolRoundTrip()
     const second = await runToolRoundTrip()
     expect(stableJson(first.transcript)).toBe(stableJson(second.transcript))
+  })
+
+  it('keeps non-stream transcripts free of the new optional keys', async () => {
+    const { transcript } = await runToolRoundTrip()
+    expect(Object.keys(transcript).sort()).toEqual([
+      'modelExchanges',
+      'observations',
+      'outcome',
+      'schemaVersion',
+      'toolCalls',
+    ])
+    expect(stableJson(transcript)).not.toContain('streamExchanges')
+    expect(stableJson(transcript)).not.toContain('inputs')
+    expect(stableJson(transcript)).not.toContain('sessionEvents')
+  })
+})
+
+describe('replayRunTranscript', () => {
+  it('round-trips a recorded transcript through stableJson and supports assertions', async () => {
+    const { transcript } = await runToolRoundTrip()
+    const replayed = replayRunTranscript(stableJson(transcript))
+    assertToolCalled(replayed, 'echo', 2)
+    assertFinalMessage(replayed, 'all done')
+    assertEventOrder(replayed, ['before_model', 'after_model'])
+    expect(replayed.schemaVersion).toBe(EVAL_TRANSCRIPT_SCHEMA_VERSION)
+  })
+
+  it('accepts Uint8Array input', async () => {
+    const { transcript } = await runToolRoundTrip()
+    const replayed = replayRunTranscript(new TextEncoder().encode(stableJson(transcript)))
+    assertFinalMessage(replayed, 'all done')
+  })
+
+  it('defaults a missing schema version to 1 and empty collections to []', () => {
+    const replayed = replayRunTranscript('{"outcome": {"finalMessageContent": "hi"}}')
+    expect(replayed.schemaVersion).toBe(1)
+    expect(replayed.modelExchanges).toEqual([])
+    expect(replayed.toolCalls).toEqual([])
+    expect(replayed.observations).toEqual([])
+    assertFinalMessage(replayed, 'hi')
+    expect(() => assertToolCalled(replayed, 'echo')).toThrow(/echo/)
+  })
+
+  it('rejects other schema versions and malformed documents', () => {
+    expect(() => replayRunTranscript('{"schemaVersion": 2}')).toThrow('unsupported eval transcript schema version 2')
+    expect(() => replayRunTranscript('not json')).toThrow(/not valid JSON/)
+    expect(() => replayRunTranscript('[1, 2]')).toThrow(/JSON object/)
+    expect(() => replayRunTranscript('null')).toThrow(/JSON object/)
+  })
+})
+
+describe('replaySessionEvents', () => {
+  const events: SessionEvent[] = [
+    { sessionId: 's-1', type: 'run.started', sequence: 1, runId: 'run-1' },
+    { id: 'custom-id', sessionId: 's-1', type: 'snapshot.saved', sequence: 2, metadata: { reason: 'auto' } },
+    { sessionId: 's-1', type: 'run.completed', sequence: 5, timestamp: '2026-07-04T00:00:00Z' },
+  ]
+
+  it('builds a transcript with defaulted ids and dropped timestamps', () => {
+    const transcript = replaySessionEvents(events)
+    expect(transcript.sessionEvents).toEqual([
+      { id: 's-1:1', sessionId: 's-1', sequence: 1, type: 'run.started', runId: 'run-1' },
+      { id: 'custom-id', sessionId: 's-1', sequence: 2, type: 'snapshot.saved', metadata: { reason: 'auto' } },
+      { id: 's-1:5', sessionId: 's-1', sequence: 5, type: 'run.completed' },
+    ])
+    expect(transcript.modelExchanges).toEqual([])
+    expect(JSON.stringify(transcript)).not.toContain('2026-07-04')
+    assertSessionEventOrder(transcript, ['run.started', 'run.completed'])
+    expect(() => assertSessionEventOrder(transcript, ['run.completed', 'run.started'])).toThrow(/order/)
+  })
+
+  it('clones metadata instead of sharing it', () => {
+    const source: SessionEvent[] = [{ sessionId: 's', type: 'run.started', sequence: 1, metadata: { k: 'v' } }]
+    const transcript = replaySessionEvents(source)
+    source[0]!.metadata!['k'] = 'mutated'
+    expect(transcript.sessionEvents![0]!.metadata).toEqual({ k: 'v' })
+  })
+
+  it('rejects out-of-order, duplicate, zero, and missing sequences', () => {
+    const base = { sessionId: 's', type: 'run.started' as const }
+    expect(() => replaySessionEvents([{ ...base, sequence: 2 }, { ...base, sequence: 1 }])).toThrow(
+      'session events are not in replay order at sequence 1',
+    )
+    expect(() => replaySessionEvents([{ ...base, sequence: 1 }, { ...base, sequence: 1 }])).toThrow(
+      'session events are not in replay order at sequence 1',
+    )
+    expect(() => replaySessionEvents([{ ...base, sequence: 0 }])).toThrow(
+      'session events are not in replay order at sequence 0',
+    )
+    expect(() => replaySessionEvents([base])).toThrow('session events are not in replay order at sequence 0')
+    expect(() => replaySessionEvents([{ sessionId: '  ', type: 'run.started', sequence: 1 }])).toThrow(
+      /session id/,
+    )
+  })
+
+  it('returns an empty transcript for no events', () => {
+    const transcript = replaySessionEvents([])
+    expect(transcript.sessionEvents).toBeUndefined()
+    assertSessionEventOrder(transcript, [])
+    expect(() => assertSessionEventOrder(transcript, ['run.started'])).toThrow(/order/)
+  })
+})
+
+describe('assertFinalError', () => {
+  it('matches by substring, RegExp, and predicate', async () => {
+    const recorder = new EvalRecorder()
+    recorder.recordOutcome({ error: new Error('model exploded', { cause: new Error('rate limited') }) })
+    const transcript = recorder.transcript()
+    assertFinalError(transcript, 'exploded')
+    assertFinalError(transcript, 'rate limited') // cause-chain text is part of the joined string
+    assertFinalError(transcript, /exploded: rate limited/)
+    assertFinalError(transcript, error => error.startsWith('model'))
+    expect(() => assertFinalError(transcript, 'unrelated')).toThrow(/does not match/)
+  })
+
+  it('fails with the final message quoted when the run succeeded instead', () => {
+    const recorder = new EvalRecorder()
+    recorder.recordOutcome({ message: { role: 'assistant', content: 'all good' } })
+    expect(() => assertFinalError(recorder.transcript(), 'boom')).toThrow(
+      'expected a run error, but the outcome has none (final message: "all good")',
+    )
+  })
+
+  it('fails plainly when there is no outcome at all', () => {
+    const recorder = new EvalRecorder()
+    expect(() => assertFinalError(recorder.transcript(), 'boom')).toThrow(
+      'expected a run error, but the outcome has none',
+    )
+  })
+
+  it('pairs with assertApprovalDenied on a denial run', async () => {
+    const recorder = new EvalRecorder()
+    const scripted = createScriptedModel([
+      {
+        response: {
+          message: { content: '' },
+          toolCalls: [{ id: 'c1', name: 'rm', arguments: {} }],
+        },
+      },
+    ])
+    const agent = new Agent({
+      model: recorder.wrapModel(scripted),
+      tools: [defineTool({ name: 'rm', description: 'Removes.', execute: () => 'removed' })],
+      approvalPolicy: denyToolsApproval('rm'),
+      observer: recorder.observer,
+      hooks: [recorder.hook],
+    })
+    let caught: unknown
+    try {
+      await agent.run('remove it')
+    } catch (error) {
+      caught = error
+    }
+    recorder.recordOutcome({ error: caught })
+    const transcript = recorder.transcript()
+    assertApprovalDenied(transcript, 'rm')
+    assertFinalError(transcript, 'approval denied')
   })
 })
 

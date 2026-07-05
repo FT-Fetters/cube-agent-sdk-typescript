@@ -42,7 +42,7 @@ const responsesOkBody = {
   output: [{ type: 'message', content: [{ type: 'output_text', text: 'ok' }] }],
 }
 
-function config(overrides: Partial<ModelConfig> & { apiType: ModelAPIType }): ModelConfig {
+function config(overrides: Partial<ModelConfig> & { apiType: ModelConfig['apiType'] }): ModelConfig {
   return { model: 'test-model', ...overrides }
 }
 
@@ -65,6 +65,14 @@ describe('createModel dispatch', () => {
     expect(isStreamModel(model)).toBe(true)
   })
 
+  it('accepts the Go SDK hyphenated spellings as aliases', () => {
+    expect(createModel(config({ apiType: 'openai-compatible' }))).toBeInstanceOf(OpenAICompatibleModel)
+    expect(createModel(config({ apiType: 'openai-responses' }))).toBeInstanceOf(OpenAIResponsesModel)
+    const anthropic = createModel(config({ apiType: 'anthropic-messages', apiKey: 'sk-test' }))
+    expect(anthropic).toBeInstanceOf(AnthropicMessagesModel)
+    expect(isStreamModel(anthropic)).toBe(true)
+  })
+
   it('throws model_api_unsupported for an unknown api type', () => {
     let caught: unknown
     try {
@@ -77,6 +85,17 @@ describe('createModel dispatch', () => {
     expect(error.category).toBe('config')
     expect(error.code).toBe('model_api_unsupported')
     expect(AgentError.is(caught, 'model_api_unsupported')).toBe(true)
+  })
+
+  it('throws model_api_unsupported for unknown hyphenated values, echoing the original spelling', () => {
+    let caught: unknown
+    try {
+      createModel(config({ apiType: 'grpc-thing' as ModelAPIType }))
+    } catch (error) {
+      caught = error
+    }
+    expect(AgentError.is(caught, 'model_api_unsupported')).toBe(true)
+    expect((caught as AgentError).message).toContain('grpc-thing')
   })
 
   it('propagates adapter config errors (empty model name)', () => {
@@ -141,6 +160,24 @@ describe('createModel config threading', () => {
     expect(sent.url).toBe('https://example.test/v1/messages')
     expect(sent.headers['x-api-key']).toBe('key-anthropic')
     expect(sent.headers['anthropic-version']).toBe('2023-06-01')
+    expect(sent.body['model']).toBe('claude-test')
+    expect(sent.body['max_tokens']).toBe(512)
+  })
+
+  it('threads config through an alias exactly like the canonical spelling', async () => {
+    const { fetch, requests } = fetchStub({ content: [] })
+    const model = createModel({
+      apiType: 'anthropic-messages',
+      baseUrl: 'https://example.test',
+      apiKey: 'key-anthropic',
+      model: 'claude-test',
+      maxTokens: 512,
+      fetch,
+    })
+    await model.generate(request())
+    const sent = requests[0]!
+    expect(sent.url).toBe('https://example.test/v1/messages')
+    expect(sent.headers['x-api-key']).toBe('key-anthropic')
     expect(sent.body['model']).toBe('claude-test')
     expect(sent.body['max_tokens']).toBe(512)
   })

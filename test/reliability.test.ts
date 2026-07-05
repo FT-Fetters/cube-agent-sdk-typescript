@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { AgentError } from '../src/errors.js'
-import { capabilitiesOf } from '../src/capabilities.js'
+import { capabilitiesOf, capabilityMetadataOf } from '../src/capabilities.js'
 import { isStreamModel } from '../src/types.js'
 import type {
   Model,
@@ -549,6 +549,25 @@ describe('createReliableModel streaming', () => {
       },
     }
     expect(capabilitiesOf(createReliableModel(silent, {}))).toBeUndefined()
+  })
+
+  it('forwards capability metadata from declaring models only', () => {
+    const declaring: Model = {
+      async generate() {
+        return assistantResponse()
+      },
+      capabilities: () => ['tools'],
+      capabilityMetadata: () => ({ provider: 'custom', model: 'm-1' }),
+    } as Model
+    expect(capabilityMetadataOf(createReliableModel(declaring, {}))).toEqual({ provider: 'custom', model: 'm-1' })
+    const silent: Model = {
+      async generate() {
+        return assistantResponse()
+      },
+    }
+    const wrapped = createReliableModel(silent, {})
+    expect(capabilitiesOf(wrapped)).toBeUndefined()
+    expect(capabilityMetadataOf(wrapped)).toBeUndefined()
   })
 
   it('retries stream startup failures before the first event', async () => {

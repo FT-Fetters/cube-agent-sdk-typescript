@@ -214,8 +214,8 @@ function deepEqualJSON(a: unknown, b: unknown): boolean {
  * length-prefixed fields, sorted required/property keys). Returns an empty
  * string when the descriptor declares no parameters.
  *
- * Pass the tool's effective risk to match Go, which feeds it into the hash;
- * omitting it matches Go descriptors whose risk is unspecified.
+ * The hashed risk defaults to `descriptor.risk`; the second parameter is a
+ * back-compat override that wins when provided.
  */
 export function toolSchemaHash(descriptor: ToolDescriptor, risk?: string): string {
   if (descriptor.parameters === undefined || descriptor.parameters === null) return ''
@@ -223,8 +223,9 @@ export function toolSchemaHash(descriptor: ToolDescriptor, risk?: string): strin
   writer.string(TOOL_SCHEMA_HASH_DOMAIN)
   writer.string(descriptor.name)
   writer.string(descriptor.description)
+  const effectiveRisk = risk ?? descriptor.risk
   // Go's unspecified risk is the empty string; keep hashes aligned.
-  writer.string(risk === undefined || risk === 'unspecified' ? '' : risk)
+  writer.string(effectiveRisk === undefined || effectiveRisk === 'unspecified' ? '' : effectiveRisk)
   writeSchema(writer, descriptor.parameters)
   return `sha256:${sha256Hex(writer.bytes())}`
 }

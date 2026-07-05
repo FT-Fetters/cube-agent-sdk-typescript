@@ -9,6 +9,7 @@
 
 import { safeEndpointHost } from './events.js'
 import type { AgentEventType, Observation, Observer } from './events.js'
+import { TelemetryAttr, TelemetryMetricLabel } from './telemetry-attributes.js'
 import type { ProviderDiagnostics } from '../types.js'
 import { fnv1a32 } from '../internal/hash.js'
 
@@ -187,87 +188,87 @@ const consoleObservationLogger: ObservationLogger = {
 
 function observationLogAttributes(observation: Observation): Record<string, unknown> {
   const attrs: Record<string, unknown> = {
-    'agent.event': observation.type,
-    'agent.failed': observation.failed,
+    [TelemetryAttr.event]: observation.type,
+    [TelemetryAttr.failed]: observation.failed,
   }
-  setString(attrs, 'agent.id', observation.agentId)
-  setString(attrs, 'agent.run_id', observation.runId)
-  setString(attrs, 'agent.subagent_id', observation.subagentId)
-  setString(attrs, 'agent.trace_id', observation.traceId)
-  setString(attrs, 'agent.span_id', observation.spanId)
-  setString(attrs, 'agent.trace_state', observation.traceState)
-  setString(attrs, 'agent.request_id', observation.requestId)
-  setString(attrs, 'agent.parent_request_id', observation.parentRequestId)
-  setPositive(attrs, 'agent.round', observation.round)
-  setPositive(attrs, 'agent.duration_ms', observation.durationMs)
-  setPositive(attrs, 'agent.estimated_tokens', observation.estimatedTokens)
+  setString(attrs, TelemetryAttr.agentId, observation.agentId)
+  setString(attrs, TelemetryAttr.runId, observation.runId)
+  setString(attrs, TelemetryAttr.subagentId, observation.subagentId)
+  setString(attrs, TelemetryAttr.traceId, observation.traceId)
+  setString(attrs, TelemetryAttr.spanId, observation.spanId)
+  setString(attrs, TelemetryAttr.traceState, observation.traceState)
+  setString(attrs, TelemetryAttr.requestId, observation.requestId)
+  setString(attrs, TelemetryAttr.parentRequestId, observation.parentRequestId)
+  setPositive(attrs, TelemetryAttr.round, observation.round)
+  setPositive(attrs, TelemetryAttr.durationMs, observation.durationMs)
+  setPositive(attrs, TelemetryAttr.estimatedTokens, observation.estimatedTokens)
   if (observation.tokenUsage !== undefined) {
-    setPositive(attrs, 'agent.tokens.input', observation.tokenUsage.inputTokens)
-    setPositive(attrs, 'agent.tokens.output', observation.tokenUsage.outputTokens)
-    setPositive(attrs, 'agent.tokens.total', observation.tokenUsage.totalTokens)
+    setPositive(attrs, TelemetryAttr.tokensInput, observation.tokenUsage.inputTokens)
+    setPositive(attrs, TelemetryAttr.tokensOutput, observation.tokenUsage.outputTokens)
+    setPositive(attrs, TelemetryAttr.tokensTotal, observation.tokenUsage.totalTokens)
   }
   if (observation.streamTelemetry !== undefined) {
-    setPositive(attrs, 'agent.stream.time_to_first_token_ms', observation.streamTelemetry.timeToFirstTokenMs)
-    setPositive(attrs, 'agent.stream.delta_count', observation.streamTelemetry.deltaCount)
-    setPositive(attrs, 'agent.stream.byte_count', observation.streamTelemetry.byteCount)
-    setPositive(attrs, 'agent.stream.throughput_bytes_per_second', observation.streamTelemetry.throughputBytesPerSecond)
+    setPositive(attrs, TelemetryAttr.streamTimeToFirstTokenMs, observation.streamTelemetry.timeToFirstTokenMs)
+    setPositive(attrs, TelemetryAttr.streamDeltaCount, observation.streamTelemetry.deltaCount)
+    setPositive(attrs, TelemetryAttr.streamByteCount, observation.streamTelemetry.byteCount)
+    setPositive(attrs, TelemetryAttr.streamThroughputBytesPerSecond, observation.streamTelemetry.throughputBytesPerSecond)
   }
-  setString(attrs, 'agent.tool.name', observation.toolName)
-  setString(attrs, 'agent.tool.risk', observation.toolRisk)
-  setString(attrs, 'agent.tool.schema_hash', observation.toolSchemaHash)
+  setString(attrs, TelemetryAttr.toolName, observation.toolName)
+  setString(attrs, TelemetryAttr.toolRisk, observation.toolRisk)
+  setString(attrs, TelemetryAttr.toolSchemaHash, observation.toolSchemaHash)
   if (observation.toolTiming !== undefined) {
-    setPositive(attrs, 'agent.tool.timing.validation_ms', observation.toolTiming.validationMs)
-    setPositive(attrs, 'agent.tool.timing.approval_ms', observation.toolTiming.approvalMs)
-    setPositive(attrs, 'agent.tool.timing.execution_ms', observation.toolTiming.executionMs)
+    setPositive(attrs, TelemetryAttr.toolTimingValidationMs, observation.toolTiming.validationMs)
+    setPositive(attrs, TelemetryAttr.toolTimingApprovalMs, observation.toolTiming.approvalMs)
+    setPositive(attrs, TelemetryAttr.toolTimingExecutionMs, observation.toolTiming.executionMs)
   }
   if (observation.toolSafety !== undefined) {
-    if (observation.toolSafety.timeoutConfigured) attrs['agent.tool.timeout_configured'] = true
-    setPositive(attrs, 'agent.tool.timeout_ms', observation.toolSafety.timeoutMs)
-    setPositive(attrs, 'agent.tool.max_concurrency', observation.toolSafety.maxConcurrency)
-    setPositive(attrs, 'agent.tool.max_result_bytes', observation.toolSafety.maxResultBytes)
-    setPositive(attrs, 'agent.tool.scope.count', observation.toolSafety.scopeCount)
-    setString(attrs, 'agent.tool.scope.hash', observation.toolSafety.scopeHash)
-    setString(attrs, 'agent.tool.business_reason.hash', observation.toolSafety.businessReasonHash)
+    if (observation.toolSafety.timeoutConfigured) attrs[TelemetryAttr.toolTimeoutConfigured] = true
+    setPositive(attrs, TelemetryAttr.toolTimeoutMs, observation.toolSafety.timeoutMs)
+    setPositive(attrs, TelemetryAttr.toolMaxConcurrency, observation.toolSafety.maxConcurrency)
+    setPositive(attrs, TelemetryAttr.toolMaxResultBytes, observation.toolSafety.maxResultBytes)
+    setPositive(attrs, TelemetryAttr.toolScopeCount, observation.toolSafety.scopeCount)
+    setString(attrs, TelemetryAttr.toolScopeHash, observation.toolSafety.scopeHash)
+    setString(attrs, TelemetryAttr.toolBusinessReasonHash, observation.toolSafety.businessReasonHash)
   }
   if (observation.toolResultMetadata !== undefined) {
-    setPositive(attrs, 'agent.tool.result.content_bytes', observation.toolResultMetadata.contentBytes)
+    setPositive(attrs, TelemetryAttr.toolResultContentBytes, observation.toolResultMetadata.contentBytes)
     if (observation.toolResultMetadata.metadataKeys.length > 0) {
-      attrs['agent.tool.result.metadata_keys'] = [...observation.toolResultMetadata.metadataKeys]
+      attrs[TelemetryAttr.toolResultMetadataKeys] = [...observation.toolResultMetadata.metadataKeys]
     }
     if (observation.toolResultMetadata.mcpIsError !== undefined) {
-      attrs['agent.tool.result.mcp_is_error'] = observation.toolResultMetadata.mcpIsError
+      attrs[TelemetryAttr.toolResultMcpIsError] = observation.toolResultMetadata.mcpIsError
     }
   }
-  setString(attrs, 'agent.skill.name', observation.skillName)
+  setString(attrs, TelemetryAttr.skillName, observation.skillName)
   if (
     observation.type === 'before_approval' ||
     observation.type === 'after_approval' ||
     observation.approved === true ||
     (observation.approvalReason !== undefined && observation.approvalReason !== '')
   ) {
-    attrs['agent.approval.approved'] = observation.approved === true
+    attrs[TelemetryAttr.approvalApproved] = observation.approved === true
   }
-  setString(attrs, 'agent.approval.reason', observation.approvalReason)
-  setString(attrs, 'agent.error.category', observation.errorCategory)
-  setString(attrs, 'agent.error.model_subcategory', observation.modelErrorSubcategory)
+  setString(attrs, TelemetryAttr.approvalReason, observation.approvalReason)
+  setString(attrs, TelemetryAttr.errorCategory, observation.errorCategory)
+  setString(attrs, TelemetryAttr.errorModelSubcategory, observation.modelErrorSubcategory)
   setProviderDiagnosticsAttributes(attrs, observation.providerDiagnostics)
   return attrs
 }
 
 function setProviderDiagnosticsAttributes(attrs: Record<string, unknown>, diagnostics: ProviderDiagnostics | undefined): void {
   if (diagnostics === undefined) return
-  setString(attrs, 'agent.provider.name', diagnostics.provider)
+  setString(attrs, TelemetryAttr.providerName, diagnostics.provider)
   if (diagnostics.httpStatus !== undefined && diagnostics.httpStatus > 0) {
-    attrs['agent.provider.http_status'] = diagnostics.httpStatus
+    attrs[TelemetryAttr.providerHttpStatus] = diagnostics.httpStatus
   }
   if (diagnostics.endpointHost !== undefined) {
-    setString(attrs, 'agent.provider.endpoint_host', safeEndpointHost(diagnostics.endpointHost))
+    setString(attrs, TelemetryAttr.providerEndpointHost, safeEndpointHost(diagnostics.endpointHost))
   }
-  setString(attrs, 'agent.provider.request_id', diagnostics.requestId)
-  setString(attrs, 'agent.provider.retry_after', diagnostics.retryAfter)
-  setString(attrs, 'agent.provider.rate_limit.limit', diagnostics.rateLimitLimit)
-  setString(attrs, 'agent.provider.rate_limit.remaining', diagnostics.rateLimitRemaining)
-  setString(attrs, 'agent.provider.rate_limit.reset', diagnostics.rateLimitReset)
+  setString(attrs, TelemetryAttr.providerRequestId, diagnostics.requestId)
+  setString(attrs, TelemetryAttr.providerRetryAfter, diagnostics.retryAfter)
+  setString(attrs, TelemetryAttr.providerRateLimitLimit, diagnostics.rateLimitLimit)
+  setString(attrs, TelemetryAttr.providerRateLimitRemaining, diagnostics.rateLimitRemaining)
+  setString(attrs, TelemetryAttr.providerRateLimitReset, diagnostics.rateLimitReset)
 }
 
 function setString(attrs: Record<string, unknown>, name: string, value: string | undefined): void {
@@ -280,16 +281,16 @@ function setPositive(attrs: Record<string, unknown>, name: string, value: number
 
 function observationMetricLabels(observation: Observation): Record<string, string> {
   const labels: Record<string, string> = {
-    event: observation.type.trim(),
-    failed: String(observation.failed),
+    [TelemetryMetricLabel.event]: observation.type.trim(),
+    [TelemetryMetricLabel.failed]: String(observation.failed),
   }
-  setLabel(labels, 'error_category', observation.errorCategory)
-  setLabel(labels, 'model_error_subcategory', observation.modelErrorSubcategory)
-  setLabel(labels, 'tool_name', observation.toolName)
-  setLabel(labels, 'tool_risk', observation.toolRisk)
-  setLabel(labels, 'provider', observation.providerDiagnostics?.provider)
+  setLabel(labels, TelemetryMetricLabel.errorCategory, observation.errorCategory)
+  setLabel(labels, TelemetryMetricLabel.modelErrorSubcategory, observation.modelErrorSubcategory)
+  setLabel(labels, TelemetryMetricLabel.toolName, observation.toolName)
+  setLabel(labels, TelemetryMetricLabel.toolRisk, observation.toolRisk)
+  setLabel(labels, TelemetryMetricLabel.provider, observation.providerDiagnostics?.provider)
   const httpStatus = observation.providerDiagnostics?.httpStatus
-  if (httpStatus !== undefined && httpStatus > 0) labels['http_status'] = String(httpStatus)
+  if (httpStatus !== undefined && httpStatus > 0) labels[TelemetryMetricLabel.httpStatus] = String(httpStatus)
   return labels
 }
 
@@ -308,12 +309,12 @@ function recordToolLifecycleDurations(sink: MetricSink, name: string, observatio
 
 function toolLifecycleLabels(observation: Observation, phase: string): Record<string, string> {
   const labels: Record<string, string> = {
-    event: observation.type.trim(),
-    failed: String(observation.failed),
+    [TelemetryMetricLabel.event]: observation.type.trim(),
+    [TelemetryMetricLabel.failed]: String(observation.failed),
   }
-  setLabel(labels, 'error_category', observation.errorCategory)
-  setLabel(labels, 'tool_risk', observation.toolRisk)
-  labels['tool_phase'] = phase
+  setLabel(labels, TelemetryMetricLabel.errorCategory, observation.errorCategory)
+  setLabel(labels, TelemetryMetricLabel.toolRisk, observation.toolRisk)
+  labels[TelemetryMetricLabel.toolPhase] = phase
   return labels
 }
 

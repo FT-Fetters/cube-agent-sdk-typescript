@@ -18,6 +18,8 @@ This SDK preserves the Go SDK's capabilities and behavioral contracts, but it is
 | `ApprovalPolicy` interface / `ApprovalFunc` | Plain async function |
 | `time.Duration` fields | `number` milliseconds with `Ms`-suffixed names |
 | Zero-value structs meaning "absent" (`IsZero()`) | `undefined` optional fields |
+| `ToolRiskUnspecified = ""` (empty string) | The `'unspecified'` literal everywhere risk appears (`ToolDescriptor.risk`, `ApprovalRequest.risk`, event `toolRisk`); `toolSchemaHash` still maps it to `""` so hashes stay byte-compatible |
+| `TelemetryAttr*` / `TelemetryMetricLabel*` flat constants + list functions returning fresh `[]string` copies (`StableTelemetryAttributeNames()` …) | Grouped frozen `TelemetryAttr` / `TelemetryMetricLabel` const objects + frozen `readonly` array constants (same values and ordering; frozen instead of copied) |
 
 ## Behavioral deviations
 
@@ -32,6 +34,9 @@ This SDK preserves the Go SDK's capabilities and behavioral contracts, but it is
 - **Property-validation order is deterministic** (schema declaration order). Go iterates map keys randomly, so *which* of several simultaneous failures is reported first differs run-to-run there.
 - **`requireAllApprovals` details**: an *empty* composition approves in TS (Go denies with "no approval policies configured"), and approve-side `reason` strings are discarded (Go joins them). A denial's reason propagates unchanged in both.
 - **`AgentError` messages are structural.** Raw cause text (custom model/tool/hook/policy error messages, which may echo prompts or arguments) stays on the `cause` chain; the `AgentError.message` interpolates only sanitized SDK error detail. Go's `Error()` prints the full wrapped chain. Model-facing tool feedback and eval transcript error strings still carry the joined chain text, so nothing observable by the *model* or by golden files got less informative.
+- **Name lookups trim whitespace.** `hasSkill` / `hasTool` / `deactivateSkill` trim the given name before lookup (registration and `activateSkill` trim in both SDKs); Go does exact map lookups for these three.
+- **`CapabilityMismatchError` reports every missing capability** in one error with a `missing: string[]` field; Go's carries a single `Capability` (the first mismatch). `selectModelByCapabilities` returns `Model | undefined` instead of Go's `(Model, ModelCapabilities, bool)` — recover the declared set and metadata from the result via `capabilitiesOf` / `capabilityMetadataOf`. Capability metadata is an optional `capabilityMetadata()` method rather than fields on a capabilities struct, and the built-in adapters report the TS underscore-canonical `apiType` values (`anthropic_messages`, …) where Go reports its hyphenated `ModelAPIType` values — including in the `api_type=` detail of `CapabilityMismatchError` messages; `provider` and `model` strings match Go exactly.
+- **Model factory `apiType` values are canonically underscored** (`anthropic_messages`, …); the Go SDK's hyphenated spellings (`anthropic-messages`, …) are accepted as input aliases so Go-format config files work unchanged. The TS factory covers only the shared fields — Go's factory additionally threads `AnthropicVersion`/`Thinking`/`Store`, which in TS are constructor-only options on the respective adapters (see models.md). In the other direction, the TS factory threads `maxTokens` to the openai_compatible chat adapter, which Go's factory cannot.
 
 ## Session snapshot schema v2
 
@@ -41,7 +46,20 @@ The Go SDK writes `schema_version: 1` with Go-marshaled PascalCase message keys 
 - **writes** v2 — same snake_case envelope, camelCase message keys,
 - **exports Go-compatible v1** on request: `snapshotToJSON(snapshot, { target: 1 })` (the current Go SDK only accepts version 1).
 
-Transcript golden files (`stableJson`) keep the Go byte-compatible v1 format, with one deliberate change: `0` and `false` values are kept (Go's `omitempty` drops them), so `approved: false` survives in golden files.
+Eval transcript golden files are a separate format — see the next section.
+
+## Eval transcripts
+
+TS eval transcripts are **not** byte- or schema-compatible with Go's: they use camelCase keys, a summarized/sanitized shape, and `stableJson`'s sorted-key serialization, while Go writes snake_case keys in struct declaration order via `MarshalIndent`. What `stableJson` keeps from Go is the formatting contract — two-space indent, trailing newline, empty values omitted — with one deliberate change: `0` and `false` are kept (Go's `omitempty` drops them), so `approved: false` survives in golden files. The full list of eval deviations:
+
+- **Transcripts are sanitized summaries.** They never contain tool arguments, tool result content, or conversation message bodies (Go's transcripts include all three), so Go's `ToolCallExpectation` matching on arguments/result content has no TS equivalent. Model request summaries record `toolNames` only — not Go's per-tool `{name, description, risk}` — and per-tool risk is observable by wrapping the model and reading `request.tools[i].risk` instead.
+- **No raw `TranscriptEvent` list.** `assertEventOrder` runs over the recorded (sanitized) observations, which carry the same lifecycle ordering.
+- **Streams are recorded twice.** A summarized `modelExchanges` row (TS-only, kept for backward compatibility) plus Go-style per-event `streamExchanges` records.
+- **`replayRunTranscript` reads only TS-format transcripts**, never Go transcript files.
+- **`assertToolCalled` takes an optional exact count** parameter Go lacks.
+- **`assertFinalError`'s string matcher is a substring match** (like Go's); `assertFinalMessage`'s string matcher is exact.
+- **`TranscriptSessionEvent` uses a metadata record** instead of Go's sorted key/value pair list (`stableJson` sorts keys anyway) and omits Go's `schemaVersion` field (both SDKs drop the source event's timestamp).
+- **No `RecordWith`** — `recorder.wrapModel(model)` is the composition idiom.
 
 ## Telemetry hash compatibility
 
@@ -53,6 +71,7 @@ Tool-safety and tool-schema hashes are byte-compatible with Go (`sha256:<hex>`, 
 - **Instruction-file reads in the constructor** — the core `Agent` takes `instructions: string[]`; reading files is `loadInstructionFiles()` in `@cubence/cube-agent-sdk/node`. This keeps construction synchronous and the core renderer-safe.
 - **Two parallel MCP client implementations** — there is one `MCPClient` over a pluggable `MCPTransport`; stdio is just a transport.
 - **Lossy MCP schema down-conversion** — bridged MCP tools keep their raw JSON Schema (providers consume JSON Schema natively); the validator simply ignores keywords outside the SDK subset.
+- **`MCPServerConfig.Args`/`Env`** — the model-facing TS `MCPServerMetadata` is `{name, transport, url?, command?}`; process-launch details belong to the stdio MCP transport configuration, not model-forwarded metadata.
 
 ## Known limitations vs Go
 

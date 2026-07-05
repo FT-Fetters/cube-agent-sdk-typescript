@@ -183,6 +183,7 @@ describe('generate request mapping', () => {
           {
             name: 'get_weather',
             description: 'Get weather',
+            risk: 'read',
             parameters: {
               type: 'object',
               properties: { city: { type: 'string' } },
@@ -557,5 +558,13 @@ describe('capabilities', () => {
   it('declares tools, streaming, parallel tool calls, and token usage', () => {
     const capabilities = new Set(new OpenAICompatibleModel({ model: 'gpt-test' }).capabilities())
     expect(capabilities).toEqual(new Set(['tools', 'streaming', 'parallel_tool_calls', 'token_usage']))
+  })
+
+  it('declares capability metadata identifying the adapter and configured model', () => {
+    expect(new OpenAICompatibleModel({ model: 'gpt-test' }).capabilityMetadata()).toEqual({
+      provider: 'openai-compatible',
+      apiType: 'openai_compatible',
+      model: 'gpt-test',
+    })
   })
 })

@@ -6,9 +6,9 @@
  * enforces declared safety limits, and executes the function.
  */
 
-import type { ToolCall, ToolDescriptor, ToolParametersSchema, ToolResult } from '../types.js'
+import type { ToolCall, ToolDescriptor, ToolParametersSchema, ToolResult, ToolRisk } from '../types.js'
 
-export type ToolRisk = 'read' | 'write' | 'destructive' | 'unspecified'
+export type { ToolRisk } from '../types.js'
 
 /** Application-defined security boundary attached to a tool. */
 export interface ToolScope {
@@ -86,16 +86,17 @@ export function withToolSafety(tool: Tool, safety: ToolSafety): Tool {
   }
 }
 
-/** Effective risk for a tool: explicit risk, then safety.risk, then "unspecified". */
+/** Effective risk for a tool: safety.risk, then explicit risk, then "unspecified" (Go precedence). */
 export function toolRiskOf(tool: Tool): ToolRisk {
-  return tool.risk ?? tool.safety?.risk ?? 'unspecified'
+  return tool.safety?.risk ?? tool.risk ?? 'unspecified'
 }
 
-/** The descriptor sent to models for a tool. */
+/** The descriptor sent to models for a tool, including its effective risk. */
 export function toolDescriptorOf(tool: Tool): ToolDescriptor {
   return {
     name: tool.name,
     description: tool.description,
+    risk: toolRiskOf(tool),
     ...(tool.parameters !== undefined ? { parameters: tool.parameters } : {}),
   }
 }
