@@ -30,7 +30,7 @@ import type {
 import { approxTokenCounter, isStreamModel } from './types.js'
 import type { ErrorCategory, ModelErrorSubcategory } from './errors.js'
 import { AgentError, isAbortError } from './errors.js'
-import { capabilitiesOf } from './capabilities.js'
+import { capabilitiesOf, capabilityMetadataOf } from './capabilities.js'
 
 /** Which model entrypoint produced a reliability event. */
 export type ReliabilityOperation = 'generate' | 'stream'
@@ -109,7 +109,11 @@ export function createReliableModel(model: Model, options: ReliableModelOptions)
   const declared = capabilitiesOf(model)
   if (declared === undefined) return wrapped
   const forwarded = [...declared].filter(capability => streaming || capability !== 'streaming')
-  return Object.assign(wrapped, { capabilities: () => forwarded })
+  const metadata = capabilityMetadataOf(model)
+  return Object.assign(wrapped, {
+    capabilities: () => forwarded,
+    ...(metadata !== undefined ? { capabilityMetadata: () => ({ ...metadata }) } : {}),
+  })
 }
 
 interface BudgetReservation {

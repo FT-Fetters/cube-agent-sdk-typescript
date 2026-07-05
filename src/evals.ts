@@ -1,7 +1,8 @@
 /**
  * Deterministic eval harness: scripted models for tests, a run recorder
- * producing sanitized transcripts, stable JSON for golden files, and
- * assertion helpers over recorded transcripts.
+ * producing sanitized transcripts (with per-event stream exchange records),
+ * stable JSON for golden files, replay helpers for saved transcripts and
+ * session event logs, and assertion helpers over recorded transcripts.
  *
  * Transcripts never contain tool arguments; errors are stored as strings and
  * nondeterministic timing fields are stripped so identical runs produce
@@ -15,7 +16,9 @@ import type {
   ModelRequest,
   ModelResponse,
   StreamEvent,
+  StreamFinishMetadata,
   StreamModel,
+  StreamToolCallInfo,
   TokenUsage,
   ToolCall,
 } from './types.js'
@@ -23,6 +26,7 @@ import { isStreamModel } from './types.js'
 import type { ModelCapabilitiesProvider } from './capabilities.js'
 import type { ErrorCategory } from './errors.js'
 import type { AgentEvent, AgentEventType, Hook, Observation, Observer } from './observability/events.js'
+import type { SessionEvent, SessionEventType } from './session.js'
 
 /** Schema version of {@link RunTranscript}. */
 export const EVAL_TRANSCRIPT_SCHEMA_VERSION = 1
@@ -77,34 +81,52 @@ export function createScriptedModel(steps: ScriptedModelStep[]): ScriptedModel {
   }
 }
 
+/** Options for {@link createScriptedStreamModel}. */
+export interface ScriptedStreamModelOptions {
+  /** When set, scripts `generate` calls too; without it generate rejects. */
+  generateSteps?: ScriptedModelStep[]
+}
+
+/** A deterministic scripted stream model exposing the stream requests it has received. */
+export type ScriptedStreamModel = StreamModel & { streamRequests: ModelRequest[] }
+
 /**
  * Creates a stream model that consumes one step per stream call, in order.
  * Exhaustion and scripted errors fail the stream at startup; scripted events
- * are yielded as deep copies. Generate calls are not scripted and reject.
+ * are yielded as deep copies. Every stream request is deep-copied into
+ * `streamRequests` before the exhaustion check, so the failing request is
+ * recorded too. Generate calls reject unless `generateSteps` is provided.
  */
-export function createScriptedStreamModel(steps: ScriptedStreamStep[]): StreamModel {
+export function createScriptedStreamModel(
+  steps: ScriptedStreamStep[],
+  options?: ScriptedStreamModelOptions,
+): ScriptedStreamModel {
   const script = steps.map(step => ({
     events: (step.events ?? []).map(cloneStreamEvent),
     error: step.error,
   }))
-  let requestCount = 0
+  const streamRequests: ModelRequest[] = []
+  const generateModel = options?.generateSteps !== undefined ? createScriptedModel(options.generateSteps) : undefined
   let index = 0
   return {
-    async generate(): Promise<ModelResponse> {
-      throw new Error('scripted stream model does not script generate calls; use createScriptedModel')
+    streamRequests,
+    async generate(request: ModelRequest, callOptions?: ModelCallOptions): Promise<ModelResponse> {
+      if (generateModel === undefined) {
+        throw new Error('scripted stream model does not script generate calls; use createScriptedModel')
+      }
+      return generateModel.generate(request, callOptions)
     },
-    async *stream(request: ModelRequest, options?: ModelCallOptions): AsyncGenerator<StreamEvent, void, unknown> {
-      void request
-      throwIfAborted(options?.signal)
-      requestCount += 1
+    async *stream(request: ModelRequest, callOptions?: ModelCallOptions): AsyncGenerator<StreamEvent, void, unknown> {
+      throwIfAborted(callOptions?.signal)
+      streamRequests.push(structuredClone(request))
       if (index >= script.length) {
-        throw new Error(`scripted stream model exhausted at request ${requestCount}`)
+        throw new Error(`scripted stream model exhausted at request ${streamRequests.length}`)
       }
       const step = script[index]!
       index += 1
       if (step.error !== undefined && step.error !== null) throw step.error
       for (const event of step.events) {
-        if (options?.signal?.aborted) return
+        if (callOptions?.signal?.aborted) return
         yield cloneStreamEvent(event)
       }
     },
@@ -149,6 +171,40 @@ export interface TranscriptOutcome {
   error?: string
 }
 
+/**
+ * One sanitized stream event: type plus safe metadata only. `type` is a
+ * plain string because unknown provider event types are forwarded and
+ * recorded by type alone.
+ */
+export interface TranscriptStreamEvent {
+  type: string
+  delta?: string
+  toolCall?: StreamToolCallInfo
+  messageContent?: string
+  toolCallNames?: string[]
+  usage?: TokenUsage
+  finish?: StreamFinishMetadata
+  error?: string
+}
+
+/** One recorded stream round: request summary, per-event records, and any thrown error. */
+export interface TranscriptStreamExchange {
+  request: TranscriptModelRequest
+  events: TranscriptStreamEvent[]
+  /** Set when the stream threw (startup or mid-iteration), as a string. */
+  error?: string
+}
+
+/** A session lifecycle record replayed into a transcript; timestamps are dropped for determinism. */
+export interface TranscriptSessionEvent {
+  id: string
+  sessionId: string
+  sequence: number
+  type: SessionEventType
+  runId?: string
+  metadata?: Record<string, string>
+}
+
 /** A sanitized, deterministic record of one agent run for eval assertions. */
 export interface RunTranscript {
   schemaVersion: number
@@ -157,6 +213,12 @@ export interface RunTranscript {
   /** Observations in emission order, with timing fields stripped. */
   observations: Observation[]
   outcome: TranscriptOutcome
+  /** Run inputs recorded via {@link EvalRecorder.recordInput}; omitted when empty. */
+  inputs?: string[]
+  /** Per-event stream records for streamed rounds; omitted when empty. */
+  streamExchanges?: TranscriptStreamExchange[]
+  /** Session events replayed via {@link replaySessionEvents}; omitted when empty. */
+  sessionEvents?: TranscriptSessionEvent[]
 }
 
 interface RecordedEvent {
@@ -180,6 +242,8 @@ export class EvalRecorder {
   #observations: Observation[] = []
   #events: RecordedEvent[] = []
   #modelExchanges: TranscriptModelExchange[] = []
+  #streamExchanges: TranscriptStreamExchange[] = []
+  #inputs: string[] = []
   #outcome: TranscriptOutcome = {}
 
   /** Records sanitized observations; pass as AgentOptions.observer. */
@@ -213,8 +277,17 @@ export class EvalRecorder {
     }
     if (declaresCapabilities(model)) {
       ;(wrapped as Model & ModelCapabilitiesProvider).capabilities = () => model.capabilities()
+      const metadata = model.capabilityMetadata
+      if (typeof metadata === 'function') {
+        ;(wrapped as Model & ModelCapabilitiesProvider).capabilityMetadata = () => metadata.call(model)
+      }
     }
     return wrapped
+  }
+
+  /** Records one run input string; inputs appear on the transcript in order. */
+  recordInput(input: string): void {
+    this.#inputs.push(input)
   }
 
   /** Records the final run result; errors are stored as strings. */
@@ -225,6 +298,13 @@ export class EvalRecorder {
     this.#outcome = next
   }
 
+  /** Convenience: {@link recordInput} + {@link recordOutcome} + {@link transcript}. */
+  recordRun(input: string, outcome: { message?: Message; error?: unknown }): RunTranscript {
+    this.recordInput(input)
+    this.recordOutcome(outcome)
+    return this.transcript()
+  }
+
   /** Returns a deep-copied, sanitized snapshot of the recorded run. */
   transcript(): RunTranscript {
     return {
@@ -233,6 +313,8 @@ export class EvalRecorder {
       toolCalls: this.#assembleToolCalls(),
       observations: this.#observations.map(stripObservationTimings),
       outcome: { ...this.#outcome },
+      ...(this.#inputs.length > 0 ? { inputs: [...this.#inputs] } : {}),
+      ...(this.#streamExchanges.length > 0 ? { streamExchanges: structuredClone(this.#streamExchanges) } : {}),
     }
   }
 
@@ -241,6 +323,8 @@ export class EvalRecorder {
     this.#observations = []
     this.#events = []
     this.#modelExchanges = []
+    this.#streamExchanges = []
+    this.#inputs = []
     this.#outcome = {}
   }
 
@@ -250,7 +334,9 @@ export class EvalRecorder {
     options?: ModelCallOptions,
   ): AsyncGenerator<StreamEvent, void, unknown> {
     const summary = summarizeModelRequest(request)
+    const streamEvents: TranscriptStreamEvent[] = []
     let recorded = false
+    let exchangePushed = false
     const finish = (response?: TranscriptModelResponse, error?: string): void => {
       if (recorded) return
       recorded = true
@@ -260,8 +346,20 @@ export class EvalRecorder {
         ...(error !== undefined ? { error } : {}),
       })
     }
+    // Also recorded per-event as a stream exchange; abandoned streams keep
+    // the events seen so far.
+    const pushExchange = (error?: string): void => {
+      if (exchangePushed) return
+      exchangePushed = true
+      this.#streamExchanges.push({
+        request: { ...summary, toolNames: [...summary.toolNames] },
+        events: streamEvents,
+        ...(error !== undefined ? { error } : {}),
+      })
+    }
     try {
       for await (const event of model.stream(request, options)) {
+        streamEvents.push(summarizeStreamEvent(event))
         if (event.type === 'done') {
           finish({
             content: event.message.content,
@@ -275,9 +373,11 @@ export class EvalRecorder {
       }
     } catch (cause) {
       finish(undefined, describeError(cause))
+      pushExchange(describeError(cause))
       throw cause
     } finally {
       finish()
+      pushExchange()
     }
   }
 
@@ -390,6 +490,115 @@ export function assertEventOrder(transcript: RunTranscript, types: AgentEventTyp
   }
 }
 
+/**
+ * Throws unless the outcome has a run error matching the matcher. A string
+ * matcher is a SUBSTRING match (run error strings are joined cause chains),
+ * unlike {@link assertFinalMessage}, whose string matcher is exact.
+ */
+export function assertFinalError(
+  transcript: RunTranscript,
+  matcher: string | RegExp | ((error: string) => boolean),
+): void {
+  const error = transcript.outcome.error
+  if (error === undefined) {
+    const suffix =
+      transcript.outcome.finalMessageContent !== undefined
+        ? ` (final message: ${JSON.stringify(transcript.outcome.finalMessageContent)})`
+        : ''
+    throw new Error(`expected a run error, but the outcome has none${suffix}`)
+  }
+  const ok =
+    typeof matcher === 'string' ? error.includes(matcher) : matcher instanceof RegExp ? matcher.test(error) : matcher(error)
+  if (!ok) {
+    throw new Error(`final error ${JSON.stringify(error)} does not match ${describeMatcher(matcher)}`)
+  }
+}
+
+/** Throws unless the session event types appear as a subsequence of the recorded session events. */
+export function assertSessionEventOrder(transcript: RunTranscript, types: SessionEventType[]): void {
+  const observed = (transcript.sessionEvents ?? []).map(event => event.type)
+  let index = 0
+  for (const want of types) {
+    const found = observed.indexOf(want, index)
+    if (found === -1) {
+      throw new Error(
+        `session event order mismatch: missing "${want}" after index ${index}; observed order: ${formatList(observed)}`,
+      )
+    }
+    index = found + 1
+  }
+}
+
+/**
+ * Parses a saved transcript (a {@link stableJson} document) back into a
+ * {@link RunTranscript}. Accepts only this SDK's transcript format; the Go
+ * SDK's transcript files are not compatible. Validation is shallow: the
+ * schema version is checked and top-level collections default to empty.
+ */
+export function replayRunTranscript(data: string | Uint8Array): RunTranscript {
+  const text = typeof data === 'string' ? data : new TextDecoder().decode(data)
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch (cause) {
+    throw new Error(`eval transcript is not valid JSON: ${describeError(cause)}`)
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('eval transcript must be a JSON object')
+  }
+  const record = parsed as Record<string, unknown>
+  const rawVersion = record['schemaVersion']
+  if (rawVersion !== undefined && rawVersion !== 0 && rawVersion !== EVAL_TRANSCRIPT_SCHEMA_VERSION) {
+    throw new Error(`unsupported eval transcript schema version ${String(rawVersion)}`)
+  }
+  const outcome = record['outcome']
+  return {
+    ...(record as Partial<RunTranscript>),
+    schemaVersion: EVAL_TRANSCRIPT_SCHEMA_VERSION,
+    modelExchanges: asArray<TranscriptModelExchange>(record['modelExchanges']),
+    toolCalls: asArray<TranscriptToolCall>(record['toolCalls']),
+    observations: asArray<Observation>(record['observations']),
+    outcome: outcome !== null && typeof outcome === 'object' ? (outcome as TranscriptOutcome) : {},
+  }
+}
+
+/**
+ * Builds a transcript from session event log records for session-level
+ * assertions. Events must be in replay order: positive, strictly increasing
+ * sequences. Timestamps are dropped; missing ids default to
+ * `<sessionId>:<sequence>`.
+ */
+export function replaySessionEvents(events: SessionEvent[]): RunTranscript {
+  const sessionEvents: TranscriptSessionEvent[] = []
+  let previous = 0
+  for (const event of events) {
+    const sessionId = event.sessionId.trim()
+    if (sessionId === '') throw new Error('session event is missing a session id')
+    const sequence = event.sequence
+    if (sequence === undefined || !Number.isInteger(sequence) || sequence <= previous) {
+      throw new Error(`session events are not in replay order at sequence ${String(sequence ?? 0)}`)
+    }
+    previous = sequence
+    const id = event.id !== undefined && event.id.trim() !== '' ? event.id : `${sessionId}:${sequence}`
+    sessionEvents.push({
+      id,
+      sessionId,
+      sequence,
+      type: event.type,
+      ...(event.runId !== undefined && event.runId !== '' ? { runId: event.runId } : {}),
+      ...(event.metadata !== undefined ? { metadata: { ...event.metadata } } : {}),
+    })
+  }
+  return {
+    schemaVersion: EVAL_TRANSCRIPT_SCHEMA_VERSION,
+    modelExchanges: [],
+    toolCalls: [],
+    observations: [],
+    outcome: {},
+    ...(sessionEvents.length > 0 ? { sessionEvents } : {}),
+  }
+}
+
 // ------------------------------------------------------------------ internal
 
 const textEncoder = new TextEncoder()
@@ -434,6 +643,34 @@ function summarizeModelRequest(request: ModelRequest): TranscriptModelRequest {
     messageCount: request.messages.length,
     toolNames: (request.tools ?? []).map(tool => tool.name),
   }
+}
+
+function summarizeStreamEvent(event: StreamEvent): TranscriptStreamEvent {
+  switch (event.type) {
+    case 'delta':
+    case 'thinking_delta':
+      return { type: event.type, delta: event.delta }
+    case 'tool_call_start':
+    case 'tool_call_done':
+      return { type: event.type, toolCall: { ...event.toolCall } }
+    case 'done':
+      return {
+        type: 'done',
+        messageContent: event.message.content,
+        toolCallNames: (event.message.toolCalls ?? []).map(call => call.name),
+        ...(event.usage !== undefined ? { usage: { ...event.usage } } : {}),
+        ...(event.finish !== undefined ? { finish: { ...event.finish } } : {}),
+      }
+    case 'error':
+      return { type: 'error', error: describeError(event.error) }
+    default:
+      // Unknown forwarded event types are recorded by type alone.
+      return { type: (event as { type: string }).type }
+  }
+}
+
+function asArray<T>(value: unknown): T[] {
+  return Array.isArray(value) ? (value as T[]) : []
 }
 
 function summarizeModelResponse(response: ModelResponse): TranscriptModelResponse {

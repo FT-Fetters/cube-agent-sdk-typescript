@@ -24,7 +24,8 @@ export interface Skill {
 /** Characters trimmed off both ends of a whitespace-separated marker token. */
 const MARKER_TRIM_PATTERN = /^[ \t\r\n.,;:!?()[\]{}]+|[ \t\r\n.,;:!?()[\]{}]+$/g
 
-function cloneSkill(skill: Skill): Skill {
+/** Returns a defensive copy of a skill; `match` is carried by reference. */
+export function cloneSkill(skill: Skill): Skill {
   return {
     name: skill.name,
     instructions: skill.instructions,

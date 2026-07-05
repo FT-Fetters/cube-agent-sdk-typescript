@@ -42,7 +42,7 @@ Approval sits between argument validation and execution. The full pipeline for o
 5. `after_approval` lifecycle event with the decision.
 6. `before_tool` event, execution under safety limits, `after_tool` event.
 
-The `risk` field is the tool's effective risk: the tool's explicit `risk`, else `safety.risk`, else `'unspecified'` (see `toolRiskOf`). Both `call` and `safety` are deep copies — a policy can inspect them freely without affecting the actual execution.
+The `risk` field is the tool's effective risk: `safety.risk`, else the tool's explicit `risk`, else `'unspecified'` (see `toolRiskOf`; same precedence as the Go SDK). Both `call` and `safety` are deep copies — a policy can inspect them freely without affecting the actual execution.
 
 ## Built-in policies
 

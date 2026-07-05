@@ -23,7 +23,7 @@ import type {
   ToolParametersSchema,
 } from '../types.js'
 import { AgentError, isAbortError } from '../errors.js'
-import type { ModelCapabilitiesProvider, ModelCapability } from '../capabilities.js'
+import type { ModelCapabilitiesProvider, ModelCapability, ModelCapabilityMetadata } from '../capabilities.js'
 import { parseSSEStream } from './sse.js'
 import {
   diagnosticsFromResponse,
@@ -95,6 +95,11 @@ export class OpenAICompatibleModel implements StreamModel, ModelCapabilitiesProv
   /** Protocol-level capabilities of the chat completions API. */
   capabilities(): ModelCapability[] {
     return ['tools', 'streaming', 'parallel_tool_calls', 'token_usage']
+  }
+
+  /** Diagnostic identification surfaced in capability mismatch errors. */
+  capabilityMetadata(): ModelCapabilityMetadata {
+    return { provider: PROVIDER, apiType: 'openai_compatible', model: this.#model }
   }
 
   /** Sends one chat completion request and maps the first returned choice. */

@@ -21,7 +21,7 @@ interface ModelCallOptions {
 }
 ```
 
-`ModelRequest` is the fully assembled prompt for one model call: `agentId`, `systemPrompt` (system prompt + instructions + skill sections, already joined by the agent), `messages`, and optional `tools` (as `ToolDescriptor[]`), `mcpServers`, and `activeSkills`. `ModelResponse` carries the assistant `message`, optional `toolCalls` for the agent to execute, and optional `usage`.
+`ModelRequest` is the fully assembled prompt for one model call: `agentId`, `systemPrompt` (system prompt + instructions + skill sections, already joined by the agent), `messages`, and optional `tools` (as `ToolDescriptor[]`, each including the tool's effective `risk` so custom models can make risk-aware decisions; built-in adapters do not forward risk to providers), `mcpServers`, and `activeSkills`. `ModelResponse` carries the assistant `message`, optional `toolCalls` for the agent to execute, and optional `usage`.
 
 The agent detects streaming support structurally: a model streams if it has a `stream` method (`isStreamModel(model)` performs exactly this check). `Agent.runStream` on a model without `stream` fails with `AgentError` code `streaming_unsupported` — see [streaming.md](streaming.md).
 
@@ -44,7 +44,7 @@ const model = createModel({
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `apiType` | `'openai_compatible' \| 'openai_responses' \| 'anthropic_messages'` | Wire protocol / adapter to construct. |
+| `apiType` | `'openai_compatible' \| 'openai_responses' \| 'anthropic_messages'` | Wire protocol / adapter to construct. The Go SDK's hyphenated spellings (`'anthropic-messages'`, …) are accepted as aliases for config-file compatibility; the underscore spellings are canonical. |
 | `model` | `string` | Model name sent in the request body. Required; a blank name throws. |
 | `baseUrl?` | `string` | Provider base URL; each adapter applies its own default and path normalization (below). |
 | `apiKey?` | `string` | Sent as `Authorization: Bearer` (both OpenAI adapters) or `x-api-key` (Anthropic). |
@@ -216,12 +216,13 @@ Declarations describe what the *adapter protocol* supports, not what every remot
 
 Helpers:
 
-- `capabilitiesOf(model)` — the declared set, or `undefined` when the model declares nothing (unknown means permissive).
-- `modelSatisfiesCapabilities(model, required)` — `true` for undeclared models, otherwise an every-capability check.
-- `selectModelByCapabilities(models, required)` — first satisfying model, for fallback chains.
-- `assertModelCapabilities(model, required, operation?)` — throws `CapabilityMismatchError` (an `AgentError` subclass: category `config`, code `capability_mismatch`, with a `missing: string[]` field) when a declaring model lacks something.
+- `capabilitiesOf(model)` — the declared set, or `undefined` when the model declares nothing.
+- `modelSatisfiesCapabilities(model, required)` — an every-capability check. Models without declarations return `false`, even for an empty requirement (matches the Go SDK).
+- `selectModelByCapabilities(models, required)` — first satisfying model, for fallback chains. Models without declarations are skipped; to opt unknown models back in, compose the permissive form yourself: `models.find(m => capabilitiesOf(m) === undefined || modelSatisfiesCapabilities(m, required))`.
+- `assertModelCapabilities(model, required, operation?)` — throws `CapabilityMismatchError` (an `AgentError` subclass: category `config`, code `capability_mismatch`, with `missing: string[]` and `metadata` fields) when a declaring model lacks something. Models that declare nothing never throw — the permissive side of the split.
+- `capabilityMetadataOf(model)` — diagnostic `{ provider?, apiType?, model? }` identification when the model implements the optional `capabilityMetadata()` method; `undefined` otherwise. Metadata never influences matching; it appears in `CapabilityMismatchError` messages as `(provider=…, api_type=…, model=…)`. The built-in adapters declare it (`anthropic-messages`/`anthropic_messages`, `openai-compatible`/`openai_compatible`, `openai-responses`/`openai_responses`, plus the configured model id), and `createReliableModel` forwards it.
 
-**Agent prechecks.** Before every run the agent asserts the capabilities its configuration implies: registered tools require `'tools'`, configured `mcpServers` metadata requires `'mcp_server_metadata'`, and `runStream` requires `'streaming'`. Mismatches surface as `CapabilityMismatchError`; check with `AgentError.is(err, 'capability_mismatch')`. Models that declare nothing skip all prechecks.
+**Agent prechecks.** Before every run the agent asserts the capabilities its configuration implies: registered tools require `'tools'`, configured `mcpServers` metadata requires `'mcp_server_metadata'`, and `runStream` requires `'streaming'`. Mismatches surface as `CapabilityMismatchError`; check with `AgentError.is(err, 'capability_mismatch')`. Models that declare nothing skip all prechecks (only the selection helpers above are strict about declarations).
 
 One practical consequence: **none of the built-in adapters declare `mcp_server_metadata`**, so passing `mcpServers` to an `Agent` backed by a built-in adapter fails the precheck. That is intentional — the built-in adapters expose local tool descriptors and do not forward MCP server metadata to the provider. Bridge MCP servers into agent tools via the MCP client instead ([mcp.md](mcp.md)).
 

@@ -23,7 +23,7 @@ import type {
   ToolDescriptor,
 } from '../types.js'
 import { isZeroTokenUsage } from '../types.js'
-import type { ModelCapabilitiesProvider, ModelCapability } from '../capabilities.js'
+import type { ModelCapabilitiesProvider, ModelCapability, ModelCapabilityMetadata } from '../capabilities.js'
 import { AgentError, isAbortError, type ModelErrorSubcategory } from '../errors.js'
 import { parseSSEStream } from './sse.js'
 import {
@@ -109,6 +109,11 @@ export class AnthropicMessagesModel implements StreamModel, ModelCapabilitiesPro
 
   capabilities(): ModelCapability[] {
     return ['tools', 'streaming', 'reasoning_metadata', 'parallel_tool_calls', 'token_usage']
+  }
+
+  /** Diagnostic identification surfaced in capability mismatch errors. */
+  capabilityMetadata(): ModelCapabilityMetadata {
+    return { provider: PROVIDER, apiType: 'anthropic_messages', model: this.model }
   }
 
   async generate(request: ModelRequest, options?: ModelCallOptions): Promise<ModelResponse> {

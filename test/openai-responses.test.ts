@@ -124,6 +124,14 @@ describe('OpenAIResponsesModel configuration', () => {
       new Set(['tools', 'streaming', 'reasoning_metadata', 'parallel_tool_calls', 'token_usage']),
     )
   })
+
+  it('declares capability metadata identifying the adapter and configured model', () => {
+    expect(createOpenAIResponsesModel({ model: 'gpt-test' }).capabilityMetadata()).toEqual({
+      provider: 'openai-responses',
+      apiType: 'openai_responses',
+      model: 'gpt-test',
+    })
+  })
 })
 
 describe('OpenAIResponsesModel request mapping', () => {
@@ -252,6 +260,7 @@ describe('OpenAIResponsesModel request mapping', () => {
           {
             name: 'get_weather',
             description: 'Look up weather',
+            risk: 'write',
             parameters: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] },
           },
           { name: 'noop', description: '' },

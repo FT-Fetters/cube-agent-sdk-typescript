@@ -13,9 +13,13 @@ import { OpenAIResponsesModel } from './openai-responses.js'
 /** Wire protocol spoken by a built-in provider adapter. */
 export type ModelAPIType = 'openai_compatible' | 'openai_responses' | 'anthropic_messages'
 
+/** Go SDK spellings, accepted as input aliases by {@link createModel}. */
+export type ModelAPITypeAlias = 'openai-compatible' | 'openai-responses' | 'anthropic-messages'
+
 /** Provider-agnostic model configuration consumed by {@link createModel}. */
 export interface ModelConfig {
-  apiType: ModelAPIType
+  /** Canonical underscore values; the Go SDK's hyphenated spellings are accepted as aliases. */
+  apiType: ModelAPIType | ModelAPITypeAlias
   /** Provider base URL; each adapter applies its own default and path normalization. */
   baseUrl?: string
   /** Credential; sent as `Authorization: Bearer` (OpenAI APIs) or `x-api-key` (Anthropic). */
@@ -29,7 +33,9 @@ export interface ModelConfig {
 }
 
 /**
- * Creates the adapter matching `config.apiType`.
+ * Creates the adapter matching `config.apiType`. The Go SDK's hyphenated
+ * spellings (`anthropic-messages`, …) are accepted as aliases so Go-format
+ * config files work unchanged.
  *
  * Throws `AgentError('config', 'model_api_unsupported')` for unknown API
  * types; adapter constructor errors (e.g. empty model name, invalid base
@@ -44,16 +50,19 @@ export function createModel(config: ModelConfig): StreamModel {
   }
   switch (config.apiType) {
     case 'openai_compatible':
+    case 'openai-compatible':
       return new OpenAICompatibleModel({
         ...shared,
         ...(config.apiKey !== undefined ? { apiKey: config.apiKey } : {}),
       })
     case 'openai_responses':
+    case 'openai-responses':
       return new OpenAIResponsesModel({
         ...shared,
         ...(config.apiKey !== undefined ? { apiKey: config.apiKey } : {}),
       })
     case 'anthropic_messages':
+    case 'anthropic-messages':
       return new AnthropicMessagesModel({ ...shared, apiKey: config.apiKey ?? '' })
     default:
       throw new AgentError(

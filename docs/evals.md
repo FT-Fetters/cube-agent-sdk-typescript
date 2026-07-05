@@ -55,9 +55,9 @@ When the script runs out, `generate` rejects with `Error('scripted model exhaust
 
 The returned type is `ScriptedModel` (`Model & { requests: ModelRequest[] }`).
 
-### `createScriptedStreamModel(steps)`
+### `createScriptedStreamModel(steps, options?)`
 
-Returns a `StreamModel` whose `stream` consumes one `ScriptedStreamStep` per call:
+Returns a `ScriptedStreamModel` (`StreamModel & { streamRequests: ModelRequest[] }`) whose `stream` consumes one `ScriptedStreamStep` per call:
 
 ```ts
 import { createScriptedStreamModel } from '@cubence/cube-agent-sdk'
@@ -87,8 +87,8 @@ Behavior mirrors the generate variant:
 - Events are deep-copied at construction and yielded as copies — except `error` events, whose `error` value keeps its identity.
 - Exhaustion (`scripted stream model exhausted at request N`) and `error` steps **throw at stream startup**; to script a mid-stream failure, put an `{ type: 'error', ... }` event in `events` instead.
 - An already-aborted signal throws at startup; a signal that aborts mid-stream ends the iteration silently.
-- `generate` is **not** scripted — it always rejects, telling you to use `createScriptedModel`. Script generate and stream behavior with two separate models.
-- Unlike `ScriptedModel`, the stream model does not expose a `requests` array.
+- Every stream request is deep-copied into `streamRequests` before the exhaustion check (mirroring `ScriptedModel.requests`).
+- `generate` rejects by default; pass `options.generateSteps` (an array of `ScriptedModelStep`) to script generate calls from the same model — useful for agents that mix streaming and non-streaming rounds.
 
 ## Recording a run with `EvalRecorder`
 
@@ -127,10 +127,11 @@ const transcript = recorder.transcript() // deep-copied snapshot
 
 Notes on the recorder API:
 
-- `wrapModel` preserves the model's shape: wrapping a `StreamModel` returns a `StreamModel`, wrapping a plain `Model` returns a plain `Model`, and declared capabilities (`capabilities()`) are forwarded. For streams, the exchange is recorded when the `done` or `error` event flows through (or the stream throws); a stream abandoned before either records the request summary with neither response nor error.
+- `wrapModel` preserves the model's shape: wrapping a `StreamModel` returns a `StreamModel`, wrapping a plain `Model` returns a plain `Model`, and declared capabilities (`capabilities()`, plus `capabilityMetadata()` when present) are forwarded. For streams, the summarized exchange is recorded when the `done` or `error` event flows through (or the stream throws); a stream abandoned before either records the request summary with neither response nor error. Each streamed round is *also* recorded per-event under `streamExchanges` — an abandoned stream keeps the events seen so far.
+- `recordInput(input)` appends a run input string to the transcript's `inputs`; `recordRun(input, { message?, error? })` is `recordInput` + `recordOutcome` + `transcript()` in one call.
 - `recordOutcome({ message?, error? })` replaces any previously recorded outcome. Errors are stored as strings: the error's message joined with its `cause`-chain messages (`AgentError` messages are structural, so the chain is what keeps transcripts informative); non-`Error` values go through `String(value)`.
 - `transcript()` returns a deep-copied snapshot — safe to mutate, safe to call at any point.
-- `reset()` clears observations, events, model exchanges, and outcome so one recorder can record another run. A recorder has no notion of run boundaries: two concurrent runs feeding one recorder interleave in a single transcript, so use one recorder per run (or `reset()` between sequential runs).
+- `reset()` clears observations, events, model exchanges, stream exchanges, inputs, and outcome so one recorder can record another run. A recorder has no notion of run boundaries: two concurrent runs feeding one recorder interleave in a single transcript, so use one recorder per run (or `reset()` between sequential runs).
 
 ## The `RunTranscript` shape
 
@@ -141,6 +142,35 @@ interface RunTranscript {
   toolCalls: TranscriptToolCall[]
   observations: Observation[]              // emission order, timing fields stripped
   outcome: TranscriptOutcome
+  inputs?: string[]                        // recordInput/recordRun; omitted when empty
+  streamExchanges?: TranscriptStreamExchange[] // per-event stream records; omitted when empty
+  sessionEvents?: TranscriptSessionEvent[] // replaySessionEvents; omitted when empty
+}
+
+interface TranscriptStreamExchange {
+  request: { systemPrompt: string; messageCount: number; toolNames: string[] }
+  events: TranscriptStreamEvent[]          // sanitized per-event records
+  error?: string                           // set when the stream threw
+}
+
+interface TranscriptStreamEvent {
+  type: string                             // unknown forwarded types recorded by type alone
+  delta?: string                           // delta / thinking_delta events
+  toolCall?: StreamToolCallInfo            // tool_call_start / tool_call_done (never arguments)
+  messageContent?: string                  // done events
+  toolCallNames?: string[]
+  usage?: TokenUsage
+  finish?: StreamFinishMetadata
+  error?: string                           // in-band error events, as a string
+}
+
+interface TranscriptSessionEvent {
+  id: string                               // defaulted to `<sessionId>:<sequence>`
+  sessionId: string
+  sequence: number
+  type: SessionEventType
+  runId?: string
+  metadata?: Record<string, string>        // timestamps are dropped for determinism
 }
 
 interface TranscriptModelExchange {
@@ -231,7 +261,46 @@ assertEventOrder(transcript, [
 ])
 ```
 
-There is no `assertFinalError` helper: assert on `transcript.outcome.error` directly (it is a plain string), and pair it with an `assertObservation` predicate on `failed` / `errorCategory` so tests cover both user-visible behavior and telemetry.
+### `assertFinalError(transcript, matcher)`
+
+Asserts the outcome has a run error matching a string, `RegExp`, or predicate. **A string matcher is a substring match** — run error strings are joined cause chains, so exact matching would be brittle. (This deliberately differs from `assertFinalMessage`, whose string matcher is exact.) If the run produced a final message instead, the failure message quotes it. Pair it with an `assertObservation` predicate on `failed` / `errorCategory` when a test should cover telemetry too.
+
+```ts
+assertFinalError(transcript, 'approval denied')      // substring
+assertFinalError(transcript, /rate.?limited/)
+assertFinalError(transcript, text => text.includes('boom'))
+```
+
+### `assertSessionEventOrder(transcript, types)`
+
+Asserts the session event types appear **as a subsequence** of `transcript.sessionEvents` — the session-log counterpart of `assertEventOrder`. Build the transcript with `replaySessionEvents` (below).
+
+```ts
+assertSessionEventOrder(transcript, ['run.started', 'snapshot.saved', 'run.completed'])
+```
+
+## Replaying saved transcripts and session logs
+
+### `replayRunTranscript(data)`
+
+Parses a saved transcript (`string` or `Uint8Array`, as produced by `stableJson(recorder.transcript())`) back into a `RunTranscript`, so committed golden files can be asserted on directly without re-running the agent. A missing `schemaVersion` defaults to `1`; any other version throws `unsupported eval transcript schema version N`. Top-level collections omitted by `stableJson`'s empty-value dropping are restored as `[]`. Only this SDK's transcript format is accepted — Go SDK transcript files are not compatible (see [go-differences.md](go-differences.md)). Validation is deliberately shallow, mirroring lenient JSON decoding: a hand-crafted document with wrong field types surfaces as assertion failures downstream, not parse errors.
+
+```ts
+import { readFile } from 'node:fs/promises'
+
+const replayed = replayRunTranscript(await readFile('golden/refund-run.json'))
+assertToolCalled(replayed, 'refund', 1)
+assertFinalMessage(replayed, /refund issued/)
+```
+
+### `replaySessionEvents(events)`
+
+Builds a transcript from `SessionEvent` records (e.g. `await log.listSessionEvents(sessionId)`) for session-level assertions with `assertSessionEventOrder`. Events must be in replay order — positive, strictly increasing `sequence` values — or it throws `session events are not in replay order at sequence N`. Missing ids default to `<sessionId>:<sequence>`; timestamps are dropped so the result is deterministic.
+
+```ts
+const transcript = replaySessionEvents(await store.listSessionEvents('support-thread'))
+assertSessionEventOrder(transcript, ['run.started', 'run.completed'])
+```
 
 ## Golden files with `stableJson`
 
@@ -342,8 +411,8 @@ it('records a model failure', async () => {
 - **`recordOutcome` is manual.** Forgetting it leaves `outcome` empty, and `assertFinalMessage` will fail with "expected a final message".
 - Scripted steps are consumed **across runs**: one model instance handed to two runs continues from where the first run left off (this is occasionally useful — see `examples/approval-observer.ts` — but usually you want a fresh model per run).
 - The recorder's hook never throws, so it never vetoes operations; keep veto logic in separate hooks.
-- The stream recorder summarizes what the *model* emitted, not what the consumer saw: breaking out of `agent.runStream` early can leave an exchange with no response recorded.
-- The transcript schema is versioned (`schemaVersion: 1`, exported as `EVAL_TRANSCRIPT_SCHEMA_VERSION`); regenerate golden files when it changes.
-- Unlike the Go SDK, TS transcripts never include tool arguments or result content, and there are no `ReplayRunTranscript`/`ReplaySessionEvents` helpers — replay session event logs via the [sessions](sessions.md) store APIs and assert with your test runner. See [go-differences.md](go-differences.md).
+- The stream recorder summarizes what the *model* emitted, not what the consumer saw: breaking out of `agent.runStream` early can leave an exchange with no response recorded (the per-event `streamExchanges` record keeps whatever events had flowed by then).
+- The transcript schema is versioned (`schemaVersion: 1`, exported as `EVAL_TRANSCRIPT_SCHEMA_VERSION`); regenerate golden files when it changes. Golden files of *streamed* runs recorded before `streamExchanges` existed need one regeneration — non-stream golden files are byte-identical.
+- Unlike the Go SDK, TS transcripts never include tool arguments or result content, and `replayRunTranscript` reads only TS-format transcripts. The full list of eval deviations lives in [go-differences.md](go-differences.md).
 
 A complete runnable walkthrough — tool-using run, denial run, determinism proof, and a scripted stream — lives in [`examples/evals.ts`](../examples/evals.ts).

@@ -9,6 +9,10 @@ import {
   samplingObserver,
   type MetricSink,
 } from '../src/observability/observers.js'
+import {
+  stableTelemetryAttributeNames,
+  stableTelemetryMetricLabelNames,
+} from '../src/observability/telemetry-attributes.js'
 
 function observation(overrides: Partial<Observation> = {}): Observation {
   return {
@@ -209,6 +213,15 @@ describe('loggerObserver', () => {
     }
   })
 
+  it('emits only names from the exported stable attribute contract', () => {
+    const { records, logger } = captureLogger()
+    loggerObserver({ logger })(fullObservation())
+    const stable = new Set<string>(stableTelemetryAttributeNames)
+    for (const key of Object.keys(records[0]!.attrs)) {
+      expect(stable.has(key)).toBe(true)
+    }
+  })
+
   it('omits zero and undefined fields', () => {
     const { records, logger } = captureLogger()
     loggerObserver({ logger })(
@@ -331,6 +344,25 @@ describe('metricsObserver', () => {
       provider: 'anthropic',
       http_status: '429',
     })
+  })
+
+  it('emits only labels from the exported stable metric label contract', () => {
+    const { counters, durations, sink } = captureSink()
+    metricsObserver({ sink })(fullObservation())
+    metricsObserver({ sink })(
+      observation({
+        type: 'after_tool',
+        toolName: 'search',
+        toolRisk: 'read',
+        toolTiming: { validationMs: 1, approvalMs: 2, executionMs: 3 },
+      }),
+    )
+    const stable = new Set<string>(stableTelemetryMetricLabelNames)
+    for (const call of [...counters, ...durations]) {
+      for (const label of Object.keys(call.labels)) {
+        expect(stable.has(label)).toBe(true)
+      }
+    }
   })
 
   it('records positive tool lifecycle segments with tool_phase and no tool_name', () => {

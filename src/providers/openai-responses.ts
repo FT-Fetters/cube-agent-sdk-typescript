@@ -22,7 +22,7 @@ import type {
   ToolDescriptor,
 } from '../types.js'
 import { AgentError, isAbortError } from '../errors.js'
-import type { ModelCapability } from '../capabilities.js'
+import type { ModelCapability, ModelCapabilityMetadata } from '../capabilities.js'
 import { parseSSEStream } from './sse.js'
 import {
   diagnosticsFromResponse,
@@ -83,6 +83,11 @@ export class OpenAIResponsesModel implements StreamModel {
   /** Protocol-level capabilities declared by this adapter. */
   capabilities(): ModelCapability[] {
     return ['tools', 'streaming', 'reasoning_metadata', 'parallel_tool_calls', 'token_usage']
+  }
+
+  /** Diagnostic identification surfaced in capability mismatch errors. */
+  capabilityMetadata(): ModelCapabilityMetadata {
+    return { provider: PROVIDER, apiType: 'openai_responses', model: this.model }
   }
 
   /** Sends one Responses API request and maps the output items. */

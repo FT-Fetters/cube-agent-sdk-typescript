@@ -150,6 +150,39 @@ describe('construction and context APIs', () => {
     expect(request.agentId).toBe(agent.id)
   })
 
+  it('sends each tool descriptor with its effective risk to the model', async () => {
+    const model = fakeModel([reply('ok')])
+    const explicit = defineTool({
+      name: 'write_file',
+      description: 'writes',
+      risk: 'write',
+      execute: () => 'ok',
+    })
+    const viaSafety = defineTool({
+      name: 'drop_table',
+      description: 'drops',
+      safety: { risk: 'destructive' },
+      execute: () => 'ok',
+    })
+    const unlabeled = defineTool({ name: 'read_file', description: 'reads', execute: () => 'ok' })
+    const conflicting = defineTool({
+      name: 'mixed',
+      description: 'declares both',
+      risk: 'read',
+      safety: { risk: 'destructive' },
+      execute: () => 'ok',
+    })
+    const agent = new Agent({ model, tools: [explicit, viaSafety, unlabeled, conflicting] })
+    await agent.run('hi')
+    expect(model.requests[0]!.tools?.map(t => [t.name, t.risk])).toEqual([
+      ['write_file', 'write'],
+      ['drop_table', 'destructive'],
+      ['read_file', 'unspecified'],
+      // safety.risk wins over the top-level risk, matching Go's precedence.
+      ['mixed', 'destructive'],
+    ])
+  })
+
   it('rejects mutually exclusive compact config at construction', () => {
     let caught: unknown
     try {
@@ -197,13 +230,68 @@ describe('construction and context APIs', () => {
 
   it('fork copies context and registries without sharing history', async () => {
     const model = fakeModel([reply('one'), reply('two')])
-    const agent = new Agent({ model, tools: [echoTool()] })
+    const servers = [{ name: 'srv', transport: 'http' as const, url: 'http://x' }]
+    const agent = new Agent({
+      model,
+      tools: [echoTool()],
+      skills: [{ name: 'style', instructions: 'be stylish' }],
+      mcpServers: servers,
+    })
+    agent.activateSkill('style')
     await agent.run('hello')
     const forked = agent.fork('forked-id')
     expect(forked.id).toBe('forked-id')
     expect(forked.messages()).toEqual(agent.messages())
     forked.appendMessage({ role: 'user', content: 'only in fork' })
     expect(agent.messages()).toHaveLength(2)
+    expect(forked.hasTool('echo')).toBe(true)
+    expect(forked.activeSkills().map(s => s.name)).toEqual(['style'])
+    expect(forked.mcpServers()).toEqual(servers)
+    forked.mcpServers()[0]!.url = 'http://mutated'
+    expect(agent.mcpServers()).toEqual(servers)
+  })
+
+  it('activeSkills returns persistent activations in registration order, as copies', async () => {
+    const skills: Skill[] = [
+      { name: 'first', instructions: 'a', triggerPhrases: ['deploy'] },
+      { name: 'second', instructions: 'b' },
+      { name: 'third', instructions: 'c' },
+    ]
+    const model = fakeModel([reply('done')])
+    const agent = new Agent({ model, skills })
+    expect(agent.activeSkills()).toEqual([])
+    agent.activateSkill('third')
+    agent.activateSkill('first')
+    expect(agent.activeSkills().map(s => s.name)).toEqual(['first', 'third'])
+    // Run-scoped, inline, and implicit activations never become persistent.
+    await agent.run('deploy +second now', { skills: ['second'] })
+    expect(agent.activeSkills().map(s => s.name)).toEqual(['first', 'third'])
+    // Returned skills are copies: mutating them does not affect the registry.
+    const copies = agent.activeSkills()
+    copies[0]!.triggerPhrases!.push('mutated')
+    copies.pop()
+    expect(agent.activeSkills().map(s => s.name)).toEqual(['first', 'third'])
+    expect(agent.activeSkills()[0]!.triggerPhrases).toEqual(['deploy'])
+    agent.deactivateSkill('first')
+    expect(agent.activeSkills().map(s => s.name)).toEqual(['third'])
+  })
+
+  it('hasTool reports registered tools and trims the given name', () => {
+    const agent = new Agent({ model: fakeModel([]), tools: [echoTool()] })
+    expect(agent.hasTool('echo')).toBe(true)
+    expect(agent.hasTool(' echo ')).toBe(true)
+    expect(agent.hasTool('missing')).toBe(false)
+  })
+
+  it('mcpServers returns a deep copy of the configured metadata', () => {
+    const servers = [{ name: 'srv', transport: 'stdio' as const, command: 'run-mcp' }]
+    const agent = new Agent({ model: fakeModel([]), mcpServers: servers })
+    expect(agent.mcpServers()).toEqual(servers)
+    const copy = agent.mcpServers()
+    copy[0]!.command = 'mutated'
+    copy.push({ name: 'extra', transport: 'stdio', command: 'x' })
+    expect(agent.mcpServers()).toEqual(servers)
+    expect(new Agent({ model: fakeModel([]) }).mcpServers()).toEqual([])
   })
 
   it('activateSkill/deactivateSkill/hasSkill manage persistent skills', async () => {
@@ -1461,6 +1549,8 @@ describe('invariant 13: subagents', () => {
     const childModel = fakeModel([reply('done')])
     const parent = new Agent({ model: fakeModel([]), tools: [toolA, toolB] })
     const child = parent.spawnSubagent({ inheritTools: ['b', 'missing'], model: childModel })
+    expect(child.hasTool('b')).toBe(true)
+    expect(child.hasTool('a')).toBe(false)
     await child.run('hi')
     expect(childModel.requests[0]!.tools?.map(t => t.name)).toEqual(['b'])
   })
@@ -1504,6 +1594,8 @@ describe('invariant 13: subagents', () => {
     const parent = new Agent({ model: fakeModel([]), mcpServers })
     const withMcp = parent.spawnSubagent({ model: fakeModel([reply('a')]) as Model, inheritMCP: true })
     const withoutMcp = parent.spawnSubagent({ model: fakeModel([reply('b')]) as Model })
+    expect(withMcp.mcpServers()).toEqual(mcpServers)
+    expect(withoutMcp.mcpServers()).toEqual([])
     const childModel = fakeModel([reply('c')])
     const observed = parent.spawnSubagent({ model: childModel, inheritMCP: true })
     await observed.run('hi')

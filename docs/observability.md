@@ -288,6 +288,8 @@ A caller abort (`stream.abort()`, breaking out of the loop, or an aborted `signa
 
 The dotted names below are the SDK observability contract, shared with the Go SDK: compatible releases may add attributes but not remove, rename, or repurpose one. `agent.event` and `agent.failed` appear on every record; every other attribute is omitted when its value is zero, empty, or absent.
 
+The contract is also exported programmatically: `TelemetryAttr` / `TelemetryMetricLabel` hold the individual names (grouped, autocompleting const objects), and `stableTelemetryAttributeNames`, `lowCardinalityTelemetryAttributeNames`, `highCardinalityTelemetryAttributeNames`, and `stableTelemetryMetricLabelNames` are frozen arrays for drift tests and dashboard/alert configuration. Note the two cardinality lists deliberately do not cover every stable attribute — mid-cardinality values (rounds, durations, token counts, limits) are in neither; route them to logs or traces at your own discretion.
+
 | Attribute | Metrics label | Notes |
 | --- | --- | --- |
 | `agent.event` | `event` | Event type. |
@@ -340,6 +342,8 @@ Observations — and therefore everything `loggerObserver`, `metricsObserver`, `
 - MCP environment values,
 - raw tool schemas, scope values, or business reasons (only `toolSchemaHash`, `scopeHash`, `businessReasonHash`, all deterministic and Go-compatible).
 
+The exported `forbiddenTelemetryFieldNames` list is the programmatic form of this contract — useful for redaction audits over your own custom observers.
+
 Two fields are only as private as you make them: `approvalReason` (your policy's text) and any IDs your custom `requestIdGenerator` produces both flow into observations verbatim.
 
 Everything in an `Observation` is a plain structured-clone-safe value, so observations can cross Electron `ipcMain`/`ipcRenderer` or `postMessage` boundaries intact.
@@ -348,4 +352,4 @@ Hooks sit on the other side of the boundary: `AgentEvent.message`, `toolCall`, `
 
 ## Testing telemetry
 
-The eval harness plugs into both extension points: `new EvalRecorder()` exposes a `recorder.observer` and `recorder.hook` that assemble a sanitized transcript for assertions and golden files — see [evals.md](evals.md). For a runnable observer walkthrough, see [`examples/approval-observer.ts`](../examples/approval-observer.ts).
+The eval harness plugs into both extension points: `new EvalRecorder()` exposes a `recorder.observer` and `recorder.hook` that assemble a sanitized transcript for assertions and golden files — see [evals.md](evals.md). Pin your exporter's attribute mappings against the exported name lists (`stableTelemetryAttributeNames` and friends) instead of duplicating the strings. For a runnable observer walkthrough, see [`examples/approval-observer.ts`](../examples/approval-observer.ts).

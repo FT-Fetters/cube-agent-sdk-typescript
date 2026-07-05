@@ -7,6 +7,7 @@
  */
 
 import type { ProviderDiagnostics } from './types.js'
+import type { ModelCapabilityMetadata } from './capabilities.js'
 
 export type ErrorCategory =
   | 'model'
@@ -179,11 +180,19 @@ export function isAbortError(error: unknown): boolean {
 /** Details attached to capability mismatch errors. */
 export class CapabilityMismatchError extends AgentError {
   readonly missing: string[]
+  /** Diagnostic provider/apiType/model identification, when the model declares it. */
+  readonly metadata: ModelCapabilityMetadata | undefined
 
-  constructor(message: string, missing: string[], options: AgentErrorOptions = {}) {
-    super('config', 'capability_mismatch', message, options)
+  constructor(
+    message: string,
+    missing: string[],
+    options: AgentErrorOptions & { metadata?: ModelCapabilityMetadata } = {},
+  ) {
+    const { metadata, ...rest } = options
+    super('config', 'capability_mismatch', message, rest)
     this.name = 'CapabilityMismatchError'
     this.missing = [...missing]
+    this.metadata = metadata === undefined ? undefined : { ...metadata }
   }
 }
 

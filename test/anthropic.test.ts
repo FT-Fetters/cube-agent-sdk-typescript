@@ -7,7 +7,7 @@ import {
   type AnthropicMessagesConfig,
 } from '../src/providers/anthropic.js'
 import { AgentError } from '../src/errors.js'
-import { capabilitiesOf } from '../src/capabilities.js'
+import { capabilitiesOf, capabilityMetadataOf } from '../src/capabilities.js'
 import { isStreamModel, type ModelRequest, type StreamEvent } from '../src/types.js'
 
 const encoder = new TextEncoder()
@@ -134,6 +134,15 @@ describe('AnthropicMessagesModel configuration', () => {
     expect(capabilitiesOf(model)).toEqual(expected)
     expect(isStreamModel(model)).toBe(true)
   })
+
+  it('declares capability metadata identifying the adapter and configured model', () => {
+    const { model } = modelWith([])
+    expect(capabilityMetadataOf(model)).toEqual({
+      provider: 'anthropic-messages',
+      apiType: 'anthropic_messages',
+      model: 'claude-test',
+    })
+  })
 })
 
 describe('AnthropicMessagesModel.generate request mapping', () => {
@@ -209,6 +218,7 @@ describe('AnthropicMessagesModel.generate request mapping', () => {
           {
             name: 'lookup',
             description: 'Looks things up',
+            risk: 'write',
             parameters: { type: 'object', properties: { q: { type: 'integer' } }, required: ['q'] },
           },
           { name: 'noparams', description: '' },

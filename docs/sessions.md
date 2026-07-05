@@ -128,6 +128,8 @@ Append semantics:
 
 The SDK never writes session events itself — the log is an application-level contract. By design events carry no prompts, tool arguments, tool results, credentials, or raw telemetry; keep it that way in your own appends.
 
+To assert on a session's event stream in tests, feed `listSessionEvents` output through `replaySessionEvents` and use `assertSessionEventOrder` — see [evals.md](evals.md).
+
 ## `FileSessionStore` (Node only)
 
 A durable store on the local filesystem, from the `/node` entry:
